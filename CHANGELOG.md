@@ -1,5 +1,11 @@
 # Changelog
 
+## Phase 2E — 2026-11-26
+
+- Added provider capability reporting and a persistent authenticated, idempotent project mailbox with JSON/Markdown exports.
+- Added official-format local ChatGPT plugin example, launcher and development skill; extended the MCP bridge with read-only provider/mailbox tools and an opt-in mailbox request tool.
+- Verified real local MCP client discovery/authentication and documented the Codex 0.172.0 granular-profile launch incompatibility. Real Codex execution remains blocked.
+
 ## Phase 2D — 2026-11-26
 
 - Added a central fail-closed real-agent execution policy, authenticated status API, dashboard indicator, and read-only MCP security-status tool.

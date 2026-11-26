@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "devorchestrator-ai-local",
+  "version": "0.1.0",
+  "description": "Read local DevOrchestrator project evidence and prepare scoped development requests.",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "DevOrchestrator AI",
+        "shortDescription": "Inspect local development evidence",
+        "developerName": "DevOrchestrator AI",
+        "category": "Productivity",
+        "capabilities": ["Read"]
+      }
+    }
+  }
+}

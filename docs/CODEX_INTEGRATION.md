@@ -1,5 +1,9 @@
 # Codex integration
 
+## Phase 2E granular profile probe
+
+[OpenAI's permissions guide](https://learn.chatgpt.com/docs/permissions) documents named filesystem profiles; [agent approval guidance](https://learn.chatgpt.com/docs/agent-approvals-security) and [App Server documentation](https://learn.chatgpt.com/docs/app-server) describe supported client/approval surfaces. The installed `codex-cli 0.172.0` accepted per-process `default_permissions` and the requested profile, but agent shell commands failed before running: the profile's Bubblewrap mount could not resolve the standalone packaged Codex binary under the user's home directory. Actual read/write/network restrictions therefore remain unverified. No global Codex config, auth store or host security setting was changed. The existing ChatGPT login remains available to the CLI, but cannot justify enabling this application’s real execution mode.
+
 ## Phase 2D real execution policy
 
 Codex CLI 0.172.0 and existing ChatGPT authentication were available during probes. Native CLI overrides outrank trusted project config, per [OpenAI configuration precedence](https://learn.chatgpt.com/docs/config-file/config-basic). [OpenAI advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced) documents workspace-write `/tmp` exclusions and shell environment controls. An effective probe showed write exclusion but not host-read exclusion. [OpenAI permissions profiles](https://learn.chatgpt.com/docs/permissions) describe narrower filesystem grants, but the installed `codex sandbox -P` helper failed before its test command started. No unverified profile is enabled. The application returns HTTP 503 for new real workflows and exposes `/api/execution-security/status`; existing ChatGPT login does not imply execution authorization. The next implementation must verify both client authentication and agent command isolation before removing the gate.

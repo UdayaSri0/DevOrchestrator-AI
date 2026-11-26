@@ -1,0 +1,9 @@
+# Local ChatGPT plugin integration example
+
+This is an official-format **local checkout example**: root `plugin.json`, `mcp.json`, and a skill. It reuses the repository's MCP bridge. It is not installed in ChatGPT, not published, and does not expose a public endpoint.
+
+Run the DevOrchestrator backend on loopback. Set `DEVORCH_REPO_ROOT` to this checkout and `DEVORCH_TOKEN` to its local API token in the plugin process environment. `launch.py` uses the checkout's `backend/.venv` Python and existing `bridge/server.py`. The token is not stored in this package. `DEVORCH_MCP_WRITES` is absent by default, so only read tools are registered.
+
+Current official guidance describes local stdio MCP plugins as desktop-only and local MCP submission as limited to approved partners. Check account and workspace eligibility before attempting installation. ChatGPT web custom MCP connections require a remote HTTPS endpoint or supported Secure MCP Tunnel and workspace permissions; this local stdio example cannot be attached directly to ChatGPT web. This host has ChatGPT desktop package 26.1117.41037 on Ubuntu 26.10. OpenAI currently lists Ubuntu 24.04 and 26.04 LTS for the Linux public preview, so compatibility of this host and local plugin installation is not established. A compatible MCP client remains the verified fallback. No public endpoint or tunnel was created.
+
+If an eligible desktop environment is available, install this directory as a local plugin from the ChatGPT desktop plugin flow, provide the environment variables above, review discovered tools, and test `list_projects` and `get_execution_security_status`. For ChatGPT web, a separately secured remote MCP transport and account authorization would be required. Do not enable writes until the approval flow and client permissions are reviewed.

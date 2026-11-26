@@ -1,5 +1,9 @@
 # Implementation status — Phase 2 checkpoint, 2026-11-26
 
+## Phase 2E communication and provider checkpoint
+
+A local official-format plugin example now lives in `integrations/chatgpt-plugin/` and launches the existing authenticated stdio MCP bridge. The read-only bridge has 19 tools; the optional write switch has 26 total. A persistent project-scoped mailbox stores typed messages with correlation and idempotency keys, authenticates every API request, and exports JSON or Markdown. Provider capabilities report availability, authentication, isolation, cancellation, roles, fingerprint and blocking reason. Real Codex execution remains blocked: the installed 0.172.0 granular profile probe failed before any agent command ran because its packaged Codex binary was unavailable inside the profile's Bubblewrap mount. No secure live workflow was attempted.
+
 ## Phase 2D execution boundary
 
 Real Codex execution remains disabled. Installed Codex CLI 0.172.0 accepts `sandbox_workspace_write.exclude_tmpdir_env_var=true` and `exclude_slash_tmp=true`; an effective probe then denied writing a shared `/tmp` sentinel but still allowed reading it. That native behavior does not meet DevOrchestrator's stricter host-read policy. A Bubblewrap validation process meets the tested file and network restrictions, but wrapping the authenticated Codex client would expose its authentication store to agent-controlled commands unless a separate broker or verified permission boundary is added. A central fail-closed policy now blocks all real Codex roles, rejects new real workflows, and reports status via API, dashboard, and MCP.

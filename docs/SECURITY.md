@@ -1,5 +1,9 @@
 # Security
 
+## Phase 2E security status
+
+A granular per-process Codex profile was attempted without changing global configuration. Codex 0.172.0 started but its agent shell tool failed at the Bubblewrap launch layer (`execvp` could not find the packaged Codex binary; exit 1). This is an execution incompatibility, not evidence of denied filesystem access. The approved file and synthetic host sentinel were unchanged. The production fail-closed gate remains active for planner, developer and reviewer. Mailbox writes require the backend bearer token; MCP write tools are absent by default. Enabling MCP writes only permits scoped requests subject to the existing application approval policy, and mailbox submission never executes a workflow. Mailbox payloads are size-limited and known token patterns are redacted before persistence.
+
 ## Phase 2D boundary analysis
 
 Codex's native workspace-write defaults had allowed a write to shared host `/tmp`. CLI overrides `sandbox_workspace_write.exclude_tmpdir_env_var=true`, `exclude_slash_tmp=true`, and `network_access=false` denied the tested `/tmp` write while leaving a read of the same synthetic host sentinel available. This is expected from a write-oriented sandbox but violates DevOrchestrator's policy against unrelated host reads. The existing Bubblewrap validation sandbox has a private `/tmp`, a read-only approved workspace, hidden unrelated files, and no network, but cannot be reused unchanged for an authenticated Codex client: mounting the host's authentication state for the client would make it potentially visible to agent commands. No credentials were read or copied during this investigation. Real Codex execution remains blocked. The security status fingerprint changes with the code policy revision or Codex/Bubblewrap binary identity; it is diagnostic, not proof of verification.

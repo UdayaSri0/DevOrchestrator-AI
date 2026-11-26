@@ -1,5 +1,12 @@
 # Phase 2 development checkpoint — 2026-11-26
 
+## Phase 2E checkpoint — 2026-11-26
+
+- Granular profile candidate tested per process with `default_permissions=devorchestrator-workspace`, `:workspace`, `:root=deny`, `:minimal=read`, `/tmp` denial and network disabled. The model started, but both shell commands exited 1 before execution: `bwrap: execvp .../codex: No such file or directory`. Approved file and synthetic host sentinel stayed unchanged. No profile boundary was verified; real execution remains blocked.
+- Added provider capability API and dashboard/MCP reporting, mailbox API and JSON/Markdown exports, and official-format local plugin example with a development skill. Mailbox messages are requests only; they never start workflows. Duplicate idempotency keys return the existing message or 409 on conflict.
+- Real stdio MCP client through the packaged launcher: 19 read-only tools; 26 with explicit write enable. Provider/security/mailbox reads succeeded; default write was unregistered; enabled mailbox submission and exact duplicate succeeded with the same result; a wrong token produced HTTP 401.
+- Next: resolve the installed Codex profile helper's packaged-binary mount incompatibility or install a supported stable release after review, then run effective role-specific isolation probes before any live workflow.
+
 ## Phase 2D checkpoint — 2026-11-26
 
 - Codex CLI: 0.172.0. Native `exclude_slash_tmp` denied writing `/tmp/devorch-phase2d-host-sentinel` (exit 1) but permitted reading it (exit 0); approved workspace write exited 0. The sentinel remained unchanged. This confirms the prior `/tmp` target was shared host storage, not private temporary storage.
