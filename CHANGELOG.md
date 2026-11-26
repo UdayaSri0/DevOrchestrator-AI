@@ -1,3 +1,12 @@
+## v0.1.0-preview — 2026-11-26
+
+- FastAPI now serves the compiled dashboard and same-origin API from the installed production launcher; runtime does not require Node.js or Vite.
+- Removed the unauthenticated local-token bootstrap route and added a regression test.
+- Verified Codex subscription login status without an OpenAI API key; autonomous execution remains blocked and GitHub transport remains disabled by default.
+- Rotated the local API token after removing the token bootstrap route.
+- Verified installed launch, duplicate-launch handling, shutdown, frontend assets, authenticated API access, and the unavailable bootstrap endpoint.
+- Regression suite: 42 Python tests passed; frontend production build passed.
+
 # Changelog
 
 ## Personal local plugin setup — 2026-11-26

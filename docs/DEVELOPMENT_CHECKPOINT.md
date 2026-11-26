@@ -1,3 +1,24 @@
+# Final preview checkpoint — v0.1.0-preview — 2026-11-26
+
+## Verified release state
+
+- The installed Linux launcher serves `frontend/dist` from FastAPI on `127.0.0.1:7860`; compiled JavaScript and CSS assets return 200. Runtime uses neither Vite nor Node.js. Installation/build still uses Node.js/npm.
+- Authenticated `GET /api/projects` returned 200. Unauthenticated `GET /api/local-auth/bootstrap` returned 404; an old token returned 401 after rotation. The new local token file has mode 0600. Dashboard users must enter the rotated token again in Settings.
+- Codex CLI 0.172.0 was available and `codex login status` reported authenticated via ChatGPT subscription. The status reports `api_key_required=false` and `paid_api_enabled=false`.
+- `/api/execution-security/status` reports `enabled=false`: host-file and credential separation remain unverified. Autonomous Codex execution remains blocked. GitHub sync returned 404 while disabled; publishing has not been enabled.
+- The installed launcher started, a duplicate launch exited 0 while server count remained one, controlled shutdown stopped its verified process group, and a final launch is running. The older 8000/7860 listeners were identified by installed-app command paths before they were stopped.
+- Tests: `scripts/test.sh` exited 0; 42 Python tests passed and the frontend TypeScript/Vite build exited 0.
+
+## Security and known limits
+
+The former unauthenticated token bootstrap could have exposed the local token, so it was rotated using an atomic replacement with owner-only permissions. Local integrations holding the previous token must reauthenticate; the dashboard accepts the new token. No credential value was printed. This local token is not an OpenAI API credential. Codex's existing subscription login remains separate from the app token.
+
+Real autonomous execution remains blocked pending verified host-file and credential isolation. GitHub transport/publishing is disabled and is not part of this preview. The app is loopback-only; no remote access or public tunnel was configured.
+
+## Git checkpoint
+
+Verified production launcher, frontend serving, Codex status, preview version, and token-bootstrap regression changes are committed as `14f559a` (`Serve the preview dashboard from FastAPI`). Incomplete GitHub integration changes remain uncommitted and excluded from this preview. The working tree still contains those unrelated GitHub changes. No remote push or release tag was created.
+
 # Phase 2 development checkpoint — 2026-11-26
 
 ## Phase 2E checkpoint — 2026-11-26
