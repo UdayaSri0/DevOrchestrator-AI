@@ -1,9 +1,11 @@
 """Local-first DevOrchestrator API. All execution evidence is persisted in SQLite."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -16,19 +18,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 DATA = Path(os.environ.get("DEVORCH_DATA_DIR", str(Path.home() / ".local/share/devorchestrator-ai"))).expanduser()
 DB = DATA / "devorchestrator.sqlite3"
 TOKEN_FILE = DATA / "api-token"
-DATA.mkdir(parents=True, exist_ok=True)
+DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
+DATA.chmod(0o700)
 if not os.environ.get("DEVORCH_TOKEN") and not TOKEN_FILE.exists():
     TOKEN_FILE.write_text(secrets.token_urlsafe(32))
     TOKEN_FILE.chmod(0o600)
 TOKEN = os.environ.get("DEVORCH_TOKEN") or TOKEN_FILE.read_text().strip()
 DB_LOCK = threading.RLock()
+RUN_CANCEL: dict[str, threading.Event] = {}
+MAX_ACTIVE = 2
 app = FastAPI(title="DevOrchestrator AI", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:7860", "http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
 
@@ -53,8 +59,22 @@ def init_db():
         CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY,workflow_id TEXT NOT NULL REFERENCES workflows(id),scope TEXT NOT NULL,state TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT);
         CREATE TABLE IF NOT EXISTS validation(id INTEGER PRIMARY KEY AUTOINCREMENT,workflow_id TEXT NOT NULL REFERENCES workflows(id),command TEXT NOT NULL,exit_code INTEGER,output TEXT NOT NULL,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS findings(id INTEGER PRIMARY KEY AUTOINCREMENT,workflow_id TEXT NOT NULL REFERENCES workflows(id),severity TEXT NOT NULL,detail TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY,applied_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS agent_sessions(id TEXT PRIMARY KEY,workflow_id TEXT NOT NULL REFERENCES workflows(id),agent_id TEXT NOT NULL,provider TEXT NOT NULL,thread_id TEXT,status TEXT NOT NULL,started_at TEXT NOT NULL,ended_at TEXT);
+        CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,workflow_id TEXT NOT NULL REFERENCES workflows(id),sender TEXT NOT NULL,recipient TEXT NOT NULL,kind TEXT NOT NULL,content TEXT NOT NULL,execution_id TEXT,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS provider_limits(provider TEXT PRIMARY KEY,blocked_at TEXT NOT NULL,reset_hint TEXT);
         """)
+        columns = {row[1] for row in c.execute("PRAGMA table_info(events)")}
+        for name in ("agent_id", "execution_id"):
+            if name not in columns:
+                c.execute(f"ALTER TABLE events ADD COLUMN {name} TEXT")
+        columns = {row[1] for row in c.execute("PRAGMA table_info(workflows)")}
+        for name, ddl in (("plan_json", "TEXT"), ("plan_session_id", "TEXT"), ("instructions", "TEXT"), ("started_at", "TEXT")):
+            if name not in columns:
+                c.execute(f"ALTER TABLE workflows ADD COLUMN {name} {ddl}")
+        c.execute("INSERT OR IGNORE INTO schema_migrations VALUES(2,?)", (now(),))
         c.execute("UPDATE workflows SET state='blocked',updated_at=? WHERE state IN ('implementing','reviewing','testing','repairing')", (now(),))
+    DB.chmod(0o600)
 init_db()
 
 
@@ -75,8 +95,20 @@ def execute(sql: str, params=()):
         c.execute(sql, params)
 
 
-def event(wid: str, kind: str, detail: str):
-    execute("INSERT INTO events(workflow_id,kind,detail,created_at) VALUES(?,?,?,?)", (wid, kind, detail[:10000], now()))
+def redact(value: str) -> str:
+    if TOKEN:
+        value = value.replace(TOKEN, "[REDACTED]")
+    value = re.sub(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,})\b", "[REDACTED]", value)
+    return value[:20000]
+
+
+def event(wid: str, kind: str, detail: str, agent_id: str | None = None, execution_id: str | None = None):
+    execute("INSERT INTO events(workflow_id,kind,detail,created_at,agent_id,execution_id) VALUES(?,?,?,?,?,?)", (wid, kind, redact(detail), now(), agent_id, execution_id))
+
+
+def message(wid: str, sender: str, recipient: str, kind: str, content: str, execution_id: str | None = None):
+    execute("INSERT INTO messages(workflow_id,sender,recipient,kind,content,execution_id,created_at) VALUES(?,?,?,?,?,?,?)", (wid, sender, recipient, kind, redact(content), execution_id, now()))
+    event(wid, "message", f"{sender} → {recipient}: {kind}", sender, execution_id)
 
 
 def transition(wid: str, state: str, detail: str = ""):
@@ -96,6 +128,10 @@ class WorkflowInput(BaseModel):
     mode: Literal["mock", "codex"] = "mock"
 
 
+class InstructionInput(BaseModel):
+    text: str = Field(min_length=1, max_length=10000)
+
+
 def require_workflow(wid: str):
     item = query("SELECT * FROM workflows WHERE id=?", (wid,), True)
     if not item:
@@ -108,6 +144,16 @@ def health(_: None = Depends(auth)):
     return {"status": "ok", "version": "0.1.0", "codex_available": shutil.which("codex") is not None}
 
 
+@app.get("/")
+def api_root():
+    return {"service": "DevOrchestrator AI API", "dashboard": f"http://127.0.0.1:{os.environ.get('DEVORCH_PORT', '7860')}", "health": "/api/health/public"}
+
+
+@app.get("/api/health/public")
+def public_health():
+    return {"status": "ok", "service": "api"}
+
+
 @app.get("/api/codex/status")
 def codex_status(_: None = Depends(auth)):
     binary = shutil.which("codex")
@@ -115,7 +161,10 @@ def codex_status(_: None = Depends(auth)):
         return {"available": False, "authenticated": False, "version": None}
     version = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10)
     status = subprocess.run([binary, "login", "status"], capture_output=True, text=True, timeout=10)
-    return {"available": True, "authenticated": status.returncode == 0, "version": version.stdout.strip(), "status": "authenticated" if status.returncode == 0 else "authentication_required"}
+    limit = query("SELECT * FROM provider_limits WHERE provider='codex'", one=True)
+    return {"available": True, "authenticated": status.returncode == 0, "version": version.stdout.strip(),
+            "status": "rate_limited" if limit else "authenticated" if status.returncode == 0 else "authentication_required",
+            "reset_hint": limit["reset_hint"] if limit else None}
 
 
 @app.get("/api/projects")
@@ -129,6 +178,18 @@ def project(pid: str, _: None = Depends(auth)):
     if not result:
         raise HTTPException(404, "Project not found")
     return result
+
+
+@app.get("/api/projects/{pid}/repository-status")
+def repository_status(pid: str, _: None = Depends(auth)):
+    p = project(pid)
+    path = Path(p["path"])
+    branch = git(path, "branch", "--show-current")
+    head = git(path, "rev-parse", "HEAD")
+    dirty = git(path, "status", "--porcelain")
+    if any(x.returncode for x in (branch, head, dirty)):
+        raise HTTPException(409, "Repository unavailable")
+    return {"branch": branch.stdout.strip(), "head": head.stdout.strip(), "dirty": bool(dirty.stdout.strip())}
 
 
 @app.post("/api/projects", status_code=201)
@@ -160,13 +221,16 @@ def workflows(_: None = Depends(auth)):
 
 @app.post("/api/workflows", status_code=201)
 def add_workflow(item: WorkflowInput, _: None = Depends(auth)):
+    if item.mode == "codex" and query("SELECT * FROM provider_limits WHERE provider='codex'", one=True):
+        raise HTTPException(429, "Codex usage limit is active; manual continuation required")
     p = project(item.project_id)
     wid = str(uuid.uuid4())
     base = subprocess.run(["git", "-C", p["path"], "rev-parse", p["branch"]], capture_output=True, text=True, timeout=10)
     if base.returncode:
         raise HTTPException(400, "Configured branch is unavailable")
     ts = now()
-    execute("INSERT INTO workflows(id,project_id,goal,mode,state,base_commit,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)", (wid, p["id"], item.goal, item.mode, "awaiting_approval", base.stdout.strip(), ts, ts))
+    state = "planning" if item.mode == "codex" else "awaiting_approval"
+    execute("INSERT INTO workflows(id,project_id,goal,mode,state,base_commit,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)", (wid, p["id"], item.goal, item.mode, state, base.stdout.strip(), ts, ts))
     scope = f"Execute {item.mode} workflow in isolated worktree for {p['path']} at {base.stdout.strip()}"
     if item.mode == "mock":
         fixture_at_base = subprocess.run(["git", "-C", p["path"], "show", f"{base.stdout.strip()}:.devorchestrator-mock.json"], capture_output=True, text=True, timeout=10)
@@ -177,8 +241,11 @@ def add_workflow(item: WorkflowInput, _: None = Depends(auth)):
             scope += "; validation: " + json.dumps(profile.get("validation", ["git diff --check"]))
         except json.JSONDecodeError:
             raise HTTPException(400, "Invalid mock fixture")
-    execute("INSERT INTO approvals VALUES(?,?,?,?,?,NULL)", (str(uuid.uuid4()), wid, scope, "pending", ts))
-    event(wid, "state", "awaiting_approval")
+    if item.mode == "mock":
+        execute("INSERT INTO approvals VALUES(?,?,?,?,?,NULL)", (str(uuid.uuid4()), wid, scope, "pending", ts))
+    event(wid, "state", state)
+    if item.mode == "codex":
+        threading.Thread(target=plan_workflow, args=(wid,), daemon=True).start()
     return require_workflow(wid)
 
 
@@ -188,9 +255,35 @@ def workflow(wid: str, _: None = Depends(auth)):
 
 
 @app.get("/api/workflows/{wid}/events")
-def events(wid: str, _: None = Depends(auth)):
+def events(wid: str, after: int = 0, _: None = Depends(auth)):
     require_workflow(wid)
-    return query("SELECT * FROM events WHERE workflow_id=? ORDER BY id", (wid,))
+    return query("SELECT * FROM events WHERE workflow_id=? AND id>? ORDER BY id", (wid, after))
+
+
+@app.get("/api/workflows/{wid}/stream")
+async def stream(wid: str, request: Request, after: int = 0, _: None = Depends(auth)):
+    require_workflow(wid)
+    async def generate():
+        last = after
+        while not await request.is_disconnected():
+            rows = query("SELECT * FROM events WHERE workflow_id=? AND id>? ORDER BY id LIMIT 100", (wid, last))
+            for row in rows:
+                last = row["id"]
+                yield f"id: {last}\ndata: {json.dumps(row)}\n\n"
+            await asyncio.sleep(0.5)
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/workflows/{wid}/messages")
+def messages(wid: str, _: None = Depends(auth)):
+    require_workflow(wid)
+    return query("SELECT * FROM messages WHERE workflow_id=? ORDER BY id", (wid,))
+
+
+@app.get("/api/workflows/{wid}/sessions")
+def sessions(wid: str, _: None = Depends(auth)):
+    require_workflow(wid)
+    return query("SELECT * FROM agent_sessions WHERE workflow_id=? ORDER BY started_at", (wid,))
 
 
 @app.get("/api/workflows/{wid}/validation")
@@ -212,7 +305,19 @@ def approvals(_: None = Depends(auth)):
 
 @app.get("/api/agents")
 def agents(_: None = Depends(auth)):
-    return [{"id": role.lower().replace(" ", "_"), "name": role, "role": role, "provider": "codex/mock", "state": "idle"} for role in ["Project Manager", "Software Architect", "Codex Developer", "Independent Code Reviewer", "Security Auditor", "Testing and QA Agent", "GUI and UX Agent", "Documentation Agent", "DevOps and Release Agent"]]
+    roles = [("Project Manager", "project_manager"), ("Software Architect", "software_architect"),
+             ("Codex Developer", "codex_developer"), ("Independent Code Reviewer", "independent_code_reviewer"),
+             ("Security Auditor", "security_auditor"), ("Testing and QA Agent", "testing_qa"),
+             ("GUI and UX Agent", "gui_ux"), ("Documentation Agent", "documentation_agent"),
+             ("DevOps and Release Agent", "release_manager")]
+    output = []
+    for role, agent_id in roles:
+        recent = query("SELECT * FROM agent_sessions WHERE agent_id=? ORDER BY started_at DESC LIMIT 1", (agent_id,), True)
+        output.append({"id": agent_id, "name": role, "role": role, "provider": recent["provider"] if recent else "unconfigured",
+                       "state": recent["status"] if recent else "idle", "session_id": recent["thread_id"] if recent else None,
+                       "current_task": recent["workflow_id"] if recent and recent["status"] == "running" else None,
+                       "implemented": agent_id in {"project_manager", "codex_developer", "independent_code_reviewer", "testing_qa"}})
+    return output
 
 
 @app.post("/api/workflows/{wid}/approve")
@@ -220,8 +325,12 @@ def approve(wid: str, background: BackgroundTasks, _: None = Depends(auth)):
     w = require_workflow(wid)
     if w["state"] != "awaiting_approval":
         raise HTTPException(409, "Workflow is not awaiting approval")
+    active = query("SELECT COUNT(*) AS n FROM workflows WHERE state IN ('queued','implementing','reviewing','testing','repairing')", one=True)["n"]
+    if active >= (1 if w["mode"] == "codex" else MAX_ACTIVE):
+        raise HTTPException(429, "Maximum concurrent workflows reached")
     execute("UPDATE approvals SET state='approved',resolved_at=? WHERE workflow_id=? AND state='pending'", (now(), wid))
     transition(wid, "queued")
+    message(wid, "project_manager", "codex_developer", "instruction", w["goal"])
     background.add_task(run_workflow, wid)
     return require_workflow(wid)
 
@@ -232,6 +341,85 @@ def cancel(wid: str, _: None = Depends(auth)):
     if w["state"] in ("completed", "failed", "cancelled"):
         raise HTTPException(409, "Workflow already ended")
     transition(wid, "cancelled")
+    if wid in RUN_CANCEL:
+        RUN_CANCEL[wid].set()
+    return require_workflow(wid)
+
+
+@app.post("/api/workflows/{wid}/pause")
+def pause(wid: str, _: None = Depends(auth)):
+    w = require_workflow(wid)
+    if w["state"] not in ("queued", "implementing", "reviewing", "testing", "repairing"):
+        raise HTTPException(409, "Workflow cannot be paused")
+    transition(wid, "paused", "Will stop at the next safe boundary")
+    if wid in RUN_CANCEL:
+        RUN_CANCEL[wid].set()
+    return require_workflow(wid)
+
+
+@app.post("/api/workflows/{wid}/instructions")
+def instructions(wid: str, item: InstructionInput, _: None = Depends(auth)):
+    w = require_workflow(wid)
+    if w["state"] in ("completed", "failed", "cancelled"):
+        raise HTTPException(409, "Workflow has ended")
+    prior = w.get("instructions") or ""
+    execute("UPDATE workflows SET instructions=? WHERE id=?", (prior + "\n" + item.text, wid))
+    message(wid, "owner", "project_manager", "instruction", item.text)
+    return {"accepted": True}
+
+
+@app.post("/api/workflows/{wid}/feedback")
+def feedback(wid: str, item: InstructionInput, _: None = Depends(auth)):
+    return instructions(wid, item)
+
+
+@app.post("/api/workflows/{wid}/retry")
+def retry(wid: str, _: None = Depends(auth)):
+    w = require_workflow(wid)
+    if w["state"] not in ("failed", "blocked", "paused"):
+        raise HTTPException(409, "Workflow cannot be retried")
+    if w["worktree"]:
+        raise HTTPException(409, "Existing worktree outcome uncertain; create a new workflow")
+    if w["mode"] == "codex" and not w["plan_json"]:
+        if query("SELECT * FROM provider_limits WHERE provider='codex'", one=True):
+            raise HTTPException(429, "Codex usage limit is active; use manual continuation")
+        if recover_plan_from_events(wid):
+            return require_workflow(wid)
+        transition(wid, "planning", "Retrying read-only plan generation")
+        threading.Thread(target=plan_workflow, args=(wid,), daemon=True).start()
+        return require_workflow(wid)
+    execute("INSERT INTO approvals VALUES(?,?,?,?,?,NULL)", (str(uuid.uuid4()), wid, f"Retry workflow {wid} from base {w['base_commit']}", "pending", now()))
+    transition(wid, "awaiting_approval")
+    return require_workflow(wid)
+
+
+@app.post("/api/workflows/{wid}/continue")
+def continue_after_usage_limit(wid: str, _: None = Depends(auth)):
+    w = require_workflow(wid)
+    if w["state"] != "waiting_for_usage_limit":
+        raise HTTPException(409, "Workflow is not waiting for a usage limit")
+    if w["worktree"] and w["iteration"] >= 2:
+        raise HTTPException(409, "Live repair limit reached; inspect the preserved worktree and create a new workflow")
+    execute("DELETE FROM provider_limits WHERE provider='codex'")
+    if not w["plan_json"]:
+        transition(wid, "planning", "Manual continuation requested")
+        threading.Thread(target=plan_workflow, args=(wid,), daemon=True).start()
+    else:
+        scope = f"Continue Codex workflow {wid} after usage limit; existing worktree: {w['worktree'] or 'none'}; current diff must be inspected before approval"
+        execute("INSERT INTO approvals VALUES(?,?,?,?,?,NULL)", (str(uuid.uuid4()), wid, scope, "pending", now()))
+        transition(wid, "awaiting_approval", "Manual continuation requested")
+    return require_workflow(wid)
+
+
+@app.post("/api/workflows/{wid}/recheck")
+def recheck(wid: str, background: BackgroundTasks, _: None = Depends(auth)):
+    w = require_workflow(wid)
+    if w["state"] not in ("failed", "blocked") or not w["worktree"]:
+        raise HTTPException(409, "A preserved failed worktree is required")
+    if w["mode"] == "codex" and query("SELECT * FROM provider_limits WHERE provider='codex'", one=True):
+        raise HTTPException(429, "Codex usage limit is active")
+    transition(wid, "queued", "Manual validation and review recheck; no developer execution")
+    background.add_task(recheck_workflow, wid)
     return require_workflow(wid)
 
 
@@ -268,82 +456,209 @@ def mock_execute(path: Path, wid: str, step: dict):
     event(wid, "agent", f"Mock developer edited {relative}")
 
 
+def _codex_agent(wid: str, role: str, path: Path, prompt: str, schema: dict, timeout: int = 300):
+    from app.ai_execution import CodexFailure, run_codex
+    sid = str(uuid.uuid4())
+    execute("INSERT INTO agent_sessions(id,workflow_id,agent_id,provider,thread_id,status,started_at) VALUES(?,?,?,?,?,?,?)",
+            (sid, wid, role, "codex", None, "running", now()))
+    def emit(kind: str, detail: str, thread_id: str | None):
+        if thread_id:
+            execute("UPDATE agent_sessions SET thread_id=? WHERE id=?", (thread_id, sid))
+        event(wid, kind, detail, role, sid)
+    try:
+        result, thread_id, process = run_codex(cwd=path, prompt=prompt, role=role, data_dir=DATA / "agent-output",
+            emit=emit, cancel_event=RUN_CANCEL.get(wid), schema=schema, timeout=timeout,
+            model=os.environ.get("DEVORCH_CODEX_MODEL"))
+        execute("UPDATE agent_sessions SET status='completed',thread_id=?,ended_at=? WHERE id=?", (thread_id, now(), sid))
+        event(wid, "agent_completed", f"{role}: exit {process.returncode}", role, sid)
+        return result, thread_id, sid
+    except CodexFailure as exc:
+        execute("UPDATE agent_sessions SET status=?,thread_id=?,ended_at=? WHERE id=?", (exc.category, exc.thread_id, now(), sid))
+        raise
+
+
+def plan_workflow(wid: str):
+    from app.ai_execution import CodexFailure, PLAN_SCHEMA
+    try:
+        w = require_workflow(wid)
+        p = project(w["project_id"])
+        if w["state"] != "planning":
+            return
+        prompt = ("Act as a software project manager and architect. Inspect this repository read-only. "
+                  "Produce a small implementation plan with measurable acceptance criteria and safe validation commands. "
+                  "Do not modify files. Return only the requested JSON. Goal: " + w["goal"])
+        plan, thread_id, session_id = _codex_agent(wid, "project_manager", Path(p["path"]), prompt, PLAN_SCHEMA)
+        store_plan_and_approval(wid, plan, session_id)
+    except CodexFailure as exc:
+        _provider_failure(wid, exc)
+    except Exception as exc:
+        event(wid, "error", str(exc), "project_manager")
+        transition(wid, "blocked", str(exc)[:300])
+
+
+def store_plan_and_approval(wid: str, plan: dict, session_id: str | None):
+    w = require_workflow(wid)
+    p = project(w["project_id"])
+    if not isinstance(plan, dict) or not plan.get("acceptance_criteria") or not plan.get("validation_commands"):
+        raise RuntimeError("Planner output lacked acceptance criteria or validation commands")
+    for command in plan["validation_commands"]:
+        validate_command(command)
+    execute("UPDATE workflows SET plan_json=?,plan_session_id=? WHERE id=?", (json.dumps(plan), session_id, wid))
+    scope = f"Execute real Codex workflow in isolated worktree for {p['path']} at {w['base_commit']}; validation: {json.dumps(plan['validation_commands'])}; criteria: {json.dumps(plan['acceptance_criteria'])}"
+    execute("INSERT INTO approvals VALUES(?,?,?,?,?,NULL)", (str(uuid.uuid4()), wid, scope, "pending", now()))
+    message(wid, "project_manager", "owner", "plan", json.dumps(plan), session_id)
+    transition(wid, "awaiting_approval")
+
+
+def recover_plan_from_events(wid: str) -> bool:
+    rows = query("SELECT detail,execution_id FROM events WHERE workflow_id=? AND kind='item.completed' ORDER BY id DESC", (wid,))
+    for row in rows:
+        try:
+            wrapper = json.loads(row["detail"])
+            text = wrapper.get("item", {}).get("text")
+            plan = json.loads(text)
+            if isinstance(plan, dict) and plan.get("validation_commands") and plan.get("acceptance_criteria"):
+                store_plan_and_approval(wid, plan, row["execution_id"])
+                return True
+        except (TypeError, ValueError, RuntimeError):
+            continue
+    return False
+
+
+def _provider_failure(wid: str, exc):
+    if exc.category == "usage_limit":
+        execute("INSERT INTO provider_limits(provider,blocked_at,reset_hint) VALUES('codex',?,?) ON CONFLICT(provider) DO UPDATE SET blocked_at=excluded.blocked_at,reset_hint=excluded.reset_hint", (now(), exc.reset_hint))
+        transition(wid, "waiting_for_usage_limit", exc.reset_hint or "Codex usage limit reached; manual continuation required")
+    elif exc.category == "cancelled":
+        if require_workflow(wid)["state"] not in ("paused", "cancelled"):
+            transition(wid, "cancelled")
+    elif exc.category == "authentication_required":
+        transition(wid, "blocked", "Codex authentication required")
+    else:
+        transition(wid, "failed", str(exc))
+    event(wid, "provider_error", f"{exc.category}: {str(exc)}; reset: {exc.reset_hint or 'not supplied'}")
+
+
 def independent_review(path: Path, wid: str, mode: str, diff: str):
     if mode == "mock":
-        # The mock reviewer inspects actual diff evidence and stays deterministic.
         verdict = "changes_present" if diff.strip() else "no_changes"
-        event(wid, "review", f"Mock independent review of {len(diff)} diff bytes: {verdict}")
+        event(wid, "review", f"Mock independent review of {len(diff)} diff bytes: {verdict}", "independent_code_reviewer")
         return verdict == "changes_present"
-    prompt = "Review the actual working tree diff for correctness and security. Do not modify files. Return JSON matching the supplied schema.\n\n" + diff[:30000]
-    schema = DATA / "review-schema.json"
-    schema.write_text(json.dumps({"type": "object", "properties": {"verdict": {"type": "string", "enum": ["pass", "fail"]}, "findings": {"type": "array", "items": {"type": "string"}}}, "required": ["verdict", "findings"], "additionalProperties": False}))
-    output = DATA / f"review-{wid}.json"
-    result = subprocess.run(["codex", "exec", "--json", "--sandbox", "read-only", "--output-schema", str(schema), "--output-last-message", str(output), "-C", str(path), prompt], capture_output=True, text=True, timeout=300)
-    event(wid, "review", (result.stdout + "\n" + result.stderr)[-20000:])
-    if result.returncode:
-        raise RuntimeError(f"Independent Codex review exited {result.returncode}")
-    try:
-        reviewed = json.loads(output.read_text())
-    finally:
-        output.unlink(missing_ok=True)
-    for finding in reviewed.get("findings", []):
-        execute("INSERT INTO findings(workflow_id,severity,detail,created_at) VALUES(?,?,?,?)", (wid, "medium", str(finding)[:2000], now()))
-    return reviewed.get("verdict") == "pass" and not reviewed.get("findings")
+    from app.ai_execution import REVIEW_SCHEMA
+    latest_validation = query("SELECT command,exit_code,output FROM validation WHERE workflow_id=? ORDER BY id DESC LIMIT 5", (wid,))
+    prompt = ("You are an independent reviewer. Inspect the actual files and diff in this worktree. "
+              "Do not modify files or execute tests; the orchestrator ran the validation in an isolated sandbox. "
+              "Base the test verdict on the recorded exit codes below. Return JSON with verdict and actionable code findings. Goal: "
+              + require_workflow(wid)["goal"] + "\nValidation evidence: " + json.dumps(latest_validation)
+              + "\nDiff:\n" + diff[:30000])
+    reviewed, thread_id, sid = _codex_agent(wid, "independent_code_reviewer", path, prompt, REVIEW_SCHEMA)
+    if not isinstance(reviewed, dict) or reviewed.get("verdict") not in ("pass", "fail") or not isinstance(reviewed.get("findings"), list):
+        raise RuntimeError("Invalid independent review output")
+    for finding in reviewed["findings"]:
+        execute("INSERT INTO findings(workflow_id,severity,detail,created_at) VALUES(?,?,?,?)",
+                (wid, finding.get("severity", "medium"), str(finding.get("detail", ""))[:2000], now()))
+    message(wid, "independent_code_reviewer", "project_manager", "review", json.dumps(reviewed), sid)
+    return reviewed["verdict"] == "pass" and not any(f.get("severity") in ("high", "critical") for f in reviewed["findings"])
 
 
 def codex_execute(path: Path, wid: str, goal: str):
-    result = subprocess.run(["codex", "exec", "--json", "--sandbox", "workspace-write", "-C", str(path), goal], capture_output=True, text=True, timeout=900)
-    output = result.stdout[-30000:] + "\n" + result.stderr[-5000:]
-    event(wid, "codex", output)
-    if result.returncode:
-        raise RuntimeError(f"Codex exited {result.returncode}")
+    from app.ai_execution import DEVELOPER_SCHEMA
+    w = require_workflow(wid)
+    prompt = ("You are the Codex developer. Modify only this approved worktree to achieve the goal. "
+              "Do not touch other repositories, firmware, hardware, privileged services or credentials. "
+              "Return the requested JSON summary. Goal: " + goal + "\nPlan: " + (w.get("plan_json") or "{}")
+              + "\nAdditional instructions: " + (w.get("instructions") or ""))
+    result, thread_id, sid = _codex_agent(wid, "codex_developer", path, prompt, DEVELOPER_SCHEMA, timeout=600)
+    message(wid, "codex_developer", "project_manager", "result", json.dumps(result), sid)
+    return result
+
+
+def validate_command(command: str):
+    args = shlex.split(command)
+    if not args or args[0] not in {"python", "python3", "pytest", "cargo", "git", "npm", "node"} or any(x in command for x in [";", "|", "&", "`", "$(", ">", "<"]):
+        raise RuntimeError("Unsafe validation command")
+    if args[0] in {"python", "python3"}:
+        if len(args) < 2 or args[1] in {"-c", "-i", "-"}:
+            raise RuntimeError("Unsafe Python validation command")
+        if args[1] == "-m":
+            if len(args) < 3 or args[2] != "pytest" or any(x.startswith("-") or ".." in Path(x).parts or Path(x).is_absolute() for x in args[3:]):
+                raise RuntimeError("Unsafe Python validation command")
+        elif args[1].startswith("-") or not Path(args[1]).name.startswith("test_") or ".." in Path(args[1]).parts or Path(args[1]).is_absolute():
+            raise RuntimeError("Unsafe Python validation command")
+    if args[0] == "git" and args != ["git", "diff", "--check"]:
+        raise RuntimeError("Unsafe Git validation command")
+    return args
 
 
 def run_validation(path: Path, wid: str, commands: list[str]):
+    from app.process_manager import run_process
     all_pass = True
     for command in commands[:20]:
-        args = shlex.split(command)
-        if not args or args[0] not in {"python", "python3", "pytest", "cargo", "git", "npm", "node"} or any(x in command for x in [";", "|", "&", "`", "$(", ">", "<"]):
-            raise RuntimeError("Unsafe validation command")
-        if args[0] in {"python", "python3"} and (len(args) < 2 or args[1] in {"-c", "-i", "-", "-m"} and args[1:] != ["-m", "pytest"] or args[1].startswith("-") and args[1:] != ["-m", "pytest"] or args[1].endswith(".py") and not Path(args[1]).name.startswith("test_")):
-            raise RuntimeError("Unsafe Python validation command")
-        try:
-            result = subprocess.run(args, cwd=path, capture_output=True, text=True, timeout=120, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-            code = result.returncode
-            output = (result.stdout + "\n" + result.stderr)[-20000:]
-        except subprocess.TimeoutExpired:
-            code, output = 124, "Validation timed out"
-        execute("INSERT INTO validation(workflow_id,command,exit_code,output,created_at) VALUES(?,?,?,?,?)", (wid, command, code, output, now()))
-        event(wid, "validation", f"{command}: exit {code}")
-        all_pass &= code == 0
+        args = validate_command(command)
+        if args[:2] == ["git", "diff"]:
+            args = ["git", "--no-pager", "diff", "--no-ext-diff", *args[2:]]
+            isolation = "none"
+        else:
+            isolation = "required"
+        def on_output(stream: str, chunk: str):
+            event(wid, f"validation_{stream}", chunk, "testing_qa")
+        result = asyncio.run(run_process(args, cwd=path, timeout=120, cancel_event=RUN_CANCEL.get(wid),
+            on_output=on_output, secrets=[TOKEN], isolation=isolation, network=False))
+        output = (result.stdout + "\n" + result.stderr)[-20000:]
+        execute("INSERT INTO validation(workflow_id,command,exit_code,output,created_at) VALUES(?,?,?,?,?)",
+                (wid, command, result.returncode, redact(output), now()))
+        execute("INSERT INTO agent_sessions(id,workflow_id,agent_id,provider,thread_id,status,started_at,ended_at) VALUES(?,?,?,?,?,?,?,?)",
+                (result.execution_id, wid, "testing_qa", "local_process", None, result.status, now(), now()))
+        message(wid, "testing_qa", "project_manager", "validation", f"{command}: exit {result.returncode}; {result.status}", result.execution_id)
+        event(wid, "validation", f"{command}: exit {result.returncode}; {result.status}", "testing_qa", result.execution_id)
+        all_pass &= result.returncode == 0 and not result.cancelled and not result.timed_out
+        if result.cancelled:
+            break
     return all_pass
 
 
 def run_workflow(wid: str):
+    from app.ai_execution import CodexFailure
+    cancel_event = threading.Event()
+    RUN_CANCEL[wid] = cancel_event
     try:
         w = require_workflow(wid)
         p = project(w["project_id"])
         if w["state"] == "cancelled":
             return
         transition(wid, "implementing")
-        path = make_worktree(w, p)
+        execute("UPDATE workflows SET started_at=? WHERE id=?", (now(), wid))
+        if w["worktree"]:
+            path = Path(w["worktree"]).resolve(strict=True)
+            if not path.is_relative_to((DATA / "worktrees").resolve()) or not path.is_dir():
+                raise RuntimeError("Preserved worktree is unavailable")
+            event(wid, "recovery", f"Reusing preserved worktree {path}")
+        else:
+            path = make_worktree(w, p)
         fixture_path = path / ".devorchestrator-mock.json"
         fixture = json.loads(fixture_path.read_text()) if fixture_path.is_file() else {}
         if w["mode"] == "mock" and not fixture:
             raise RuntimeError("Mock fixture missing: .devorchestrator-mock.json")
-        commands = fixture.get("validation", ["git diff --check"])
+        commands = fixture.get("validation", ["git diff --check"]) if w["mode"] == "mock" else json.loads(w["plan_json"])["validation_commands"]
         if not isinstance(commands, list) or not all(isinstance(x, str) for x in commands) or not commands:
             raise RuntimeError("Invalid validation profile")
-        initial = run_validation(path, wid, commands)
-        event(wid, "baseline", "Validation passed" if initial else "Validation failed")
+        if w["iteration"] == 0:
+            initial = run_validation(path, wid, commands)
+            event(wid, "baseline", "Validation passed" if initial else "Validation failed")
+        else:
+            prior_baseline = query("SELECT detail FROM events WHERE workflow_id=? AND kind='baseline' ORDER BY id LIMIT 1", (wid,), True)
+            initial = bool(prior_baseline and prior_baseline["detail"] == "Validation passed")
         steps = fixture.get("repairs", [])
         if w["mode"] == "mock" and (not isinstance(steps, list) or not steps):
             raise RuntimeError("Mock fixture has no repairs")
         passed = False
         review_passed = False
         diff = None
-        for iteration in range(1, 6):
-            if require_workflow(wid)["state"] == "cancelled":
+        max_iterations = 5 if w["mode"] == "mock" else 2
+        previous_diff = ""
+        for iteration in range(w["iteration"] + 1, max_iterations + 1):
+            state = require_workflow(wid)["state"]
+            if state in ("cancelled", "paused"):
                 return
             execute("UPDATE workflows SET iteration=? WHERE id=?", (iteration, wid))
             transition(wid, "implementing", f"iteration {iteration}")
@@ -352,37 +667,81 @@ def run_workflow(wid: str):
                     break
                 mock_execute(path, wid, steps[iteration - 1])
             else:
-                prompt = w["goal"] if iteration == 1 else f"Repair the previous validation/review failures for this goal: {w['goal']}"
-                codex_execute(path, wid, prompt)
-            if require_workflow(wid)["state"] == "cancelled":
+                goal = w["goal"] if iteration == 1 else ("Repair the failed validation or review findings for goal: " + w["goal"]
+                    + "\nActual validation: " + json.dumps(query("SELECT command,exit_code,output FROM validation WHERE workflow_id=? ORDER BY id DESC LIMIT 10", (wid,)))
+                    + "\nReview findings: " + json.dumps(query("SELECT severity,detail FROM findings WHERE workflow_id=? ORDER BY id DESC LIMIT 10", (wid,))))
+                codex_execute(path, wid, goal)
+            if require_workflow(wid)["state"] in ("cancelled", "paused"):
                 return
             transition(wid, "reviewing")
             result = git(path, "diff", "--no-ext-diff", "--")
             diff = result.stdout
             if result.returncode or not diff.strip():
                 raise RuntimeError("Developer produced no inspectable diff")
-            review_passed = independent_review(path, wid, w["mode"], diff)
-            if require_workflow(wid)["state"] == "cancelled":
-                return
+            if iteration > 1 and diff == previous_diff:
+                transition(wid, "failed", "Repeated iteration without meaningful diff progress")
+                break
+            previous_diff = diff
             transition(wid, "testing")
             passed = run_validation(path, wid, commands)
+            if require_workflow(wid)["state"] in ("cancelled", "paused"):
+                return
+            transition(wid, "reviewing")
+            review_passed = independent_review(path, wid, w["mode"], diff)
             if passed and review_passed:
                 transition(wid, "completed")
                 break
-            detail = "Validation failed" if not passed else "Independent review requires human inspection"
+            detail = "Validation failed" if not passed else "Independent review found issues"
             execute("INSERT INTO findings(workflow_id,severity,detail,created_at) VALUES(?,?,?,?)", (wid, "high", detail, now()))
-            if iteration < 5:
+            message(wid, "project_manager", "codex_developer", "repair", detail)
+            if iteration < max_iterations:
                 transition(wid, "repairing", detail)
-        else:
-            pass
-        if require_workflow(wid)["state"] not in ("completed", "cancelled"):
+        if require_workflow(wid)["state"] not in ("completed", "cancelled", "paused", "waiting_for_usage_limit", "failed"):
             transition(wid, "failed", "Repair limit or mock steps exhausted")
-        report = {"goal": w["goal"], "mode": w["mode"], "base_commit": w["base_commit"], "worktree": str(path), "diff": diff or "", "baseline_passed": initial, "validation_passed": passed, "review_passed": review_passed, "iterations": require_workflow(wid)["iteration"], "completed_at": now()}
+        report = {"goal": w["goal"], "mode": w["mode"], "base_commit": w["base_commit"], "worktree": str(path),
+            "diff": diff or "", "baseline_passed": initial, "validation_passed": passed, "review_passed": review_passed,
+            "iterations": require_workflow(wid)["iteration"], "completed_at": now()}
         execute("UPDATE workflows SET report=? WHERE id=?", (json.dumps(report), wid))
+    except CodexFailure as exc:
+        _provider_failure(wid, exc)
     except Exception as exc:
         event(wid, "error", str(exc))
-        if require_workflow(wid)["state"] != "cancelled":
+        if require_workflow(wid)["state"] not in ("cancelled", "paused", "waiting_for_usage_limit"):
             transition(wid, "failed", str(exc)[:500])
+    finally:
+        RUN_CANCEL.pop(wid, None)
+
+
+def recheck_workflow(wid: str):
+    from app.ai_execution import CodexFailure
+    RUN_CANCEL[wid] = threading.Event()
+    try:
+        w = require_workflow(wid)
+        path = Path(w["worktree"]).resolve(strict=True)
+        if not path.is_relative_to((DATA / "worktrees").resolve()):
+            raise RuntimeError("Preserved worktree path is invalid")
+        commands = json.loads(w["plan_json"])["validation_commands"] if w["mode"] == "codex" else json.loads((path / ".devorchestrator-mock.json").read_text())["validation"]
+        transition(wid, "testing", "Manual recheck")
+        passed = run_validation(path, wid, commands)
+        if require_workflow(wid)["state"] in ("paused", "cancelled"):
+            return
+        diff = git(path, "diff", "--no-ext-diff", "--").stdout
+        if not diff.strip():
+            raise RuntimeError("No worktree diff to review")
+        transition(wid, "reviewing", "Manual recheck")
+        reviewed = independent_review(path, wid, w["mode"], diff)
+        final = "completed" if passed and reviewed else "failed"
+        transition(wid, final, "Manual recheck finished")
+        report = json.loads(w["report"]) if w["report"] else {}
+        report.update({"diff": diff, "validation_passed": passed, "review_passed": reviewed, "rechecked_at": now()})
+        execute("UPDATE workflows SET report=? WHERE id=?", (json.dumps(report), wid))
+    except CodexFailure as exc:
+        _provider_failure(wid, exc)
+    except Exception as exc:
+        event(wid, "error", str(exc))
+        transition(wid, "failed", str(exc)[:500])
+    finally:
+        RUN_CANCEL.pop(wid, None)
 
 
 @app.get("/api/workflows/{wid}/report")
@@ -396,7 +755,10 @@ def diff(wid: str, _: None = Depends(auth)):
     w = require_workflow(wid)
     if not w["worktree"]:
         return {"diff": ""}
-    path = Path(w["worktree"])
+    try:
+        path = Path(w["worktree"]).resolve(strict=True)
+    except OSError:
+        raise HTTPException(409, "Worktree unavailable")
     if not path.is_dir() or not path.is_relative_to((DATA / "worktrees").resolve()):
         raise HTTPException(409, "Worktree unavailable")
     return {"diff": git(path, "diff", "--no-ext-diff", "--").stdout}

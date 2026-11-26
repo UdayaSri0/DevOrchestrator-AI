@@ -32,7 +32,7 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(bridge.api("GET", "/api/projects"), {"ok": True})
             req = open_.call_args.args[0]
             self.assertEqual(req.get_header("Authorization"), "Bearer test-token")
-            self.assertEqual(req.full_url, "http://127.0.0.1:7860/api/projects")
+            self.assertEqual(req.full_url, "http://127.0.0.1:8000/api/projects")
         with self.assertRaises(Exception):
             bridge.api("GET", "/api/../secrets")
 

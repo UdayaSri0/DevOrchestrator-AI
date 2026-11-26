@@ -3,3 +3,17 @@
 @media(max-width:1150px){.sidebar{width:210px;min-width:210px}.content{padding:34px 26px}.topbar{padding:0 26px}.metrics{gap:10px}.side-panel{width:270px;min-width:270px}.detail-panel{width:320px;min-width:320px}.agent-grid{grid-template-columns:repeat(2,1fr)}}@media(max-width:850px){.sidebar{position:fixed;z-index:30;left:0;top:0;transform:translateX(-100%);transition:transform .2s;box-shadow:var(--shadow)}.sidebar.open{transform:translateX(0)}.mobile-menu,.mobile-close{display:grid}.mobile-close{margin-left:auto}.split,.command-layout{display:grid;grid-template-columns:1fr}.side-panel,.detail-panel{width:auto;min-width:0}.metrics{grid-template-columns:repeat(2,1fr)}.content{padding:28px 20px}.topbar{padding:0 20px}.agent-grid{grid-template-columns:repeat(2,1fr)}}@media(max-width:560px){.page-heading{align-items:flex-start;flex-direction:column}.page-heading .primary{width:100%}.metrics{gap:9px}.metric{min-height:115px;padding:14px}.metric strong{font-size:23px}.panel{padding:17px}.workflow-list,.project-list,.approval-list,.evidence-list{margin:0 -17px -17px}.workflow-row,.project-row,.approval-row,.evidence-list details{padding-left:17px;padding-right:17px}.workflow-row{gap:9px}.workflow-row .state{display:none}.row-chevron{display:none}.top-actions .status{display:none}.agent-grid,.settings-grid{grid-template-columns:1fr}.form-footer{align-items:stretch;flex-direction:column}.search input{width:150px}.approval-row{flex-wrap:wrap}.approval-row .primary{width:100%}h1{font-size:29px}}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 
 .evidence-detail{border-top:1px solid var(--border);margin-top:24px;padding-top:20px}.evidence-detail label{display:grid;gap:8px;color:var(--muted);font-weight:700;font-size:11px}.evidence-detail select{height:40px;padding:0 12px;color:var(--text);background:var(--panel2);border:1px solid var(--border);border-radius:8px;max-width:100%}.evidence-detail pre{margin-bottom:0}
+/* Streamed JSONL events must wrap inside the communication panel. */
+.event-timeline,.event-timeline li,.event-timeline li>div{min-width:0;max-width:100%}
+.event-timeline pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%;overflow-x:auto}
+.event-timeline{list-style:none;margin:18px 0 0;padding:0;display:grid;gap:0}
+.event-timeline li{display:grid;grid-template-columns:18px minmax(0,1fr);gap:12px;padding:0 0 20px;position:relative}
+.event-timeline li:not(:last-child)::before{content:"";position:absolute;left:7px;top:17px;bottom:0;border-left:1px solid var(--border)}
+.event-dot{width:9px;height:9px;border-radius:50%;background:var(--blue);margin:7px 0 0 3px;z-index:1}
+.event-heading{display:flex;align-items:baseline;justify-content:space-between;gap:16px;min-width:0}
+.event-heading strong{font-size:12px;color:var(--text);overflow-wrap:anywhere}
+.event-heading time{font-size:11px;color:var(--faint);white-space:nowrap}
+.event-meta{font-size:11px;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.event-timeline pre{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:9px 0 0;font-size:11px;line-height:1.5;color:var(--muted)}
+.workflow-select{max-width:min(100%,450px);min-width:0;background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px}
+@media(max-width:560px){.event-heading{display:block}.event-heading time{display:block;margin-top:3px}.workflow-select{width:100%}}
