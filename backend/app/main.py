@@ -152,6 +152,12 @@ def health(_: None = Depends(auth)):
     return {"status": "ok", "version": "0.1.0", "codex_available": shutil.which("codex") is not None}
 
 
+@app.get("/api/execution-security/status")
+def execution_security_status(_: None = Depends(auth)):
+    from app.execution_security import security_status
+    return security_status()
+
+
 @app.get("/")
 def api_root():
     return {"service": "DevOrchestrator AI API", "dashboard": f"http://127.0.0.1:{os.environ.get('DEVORCH_PORT', '7860')}", "health": "/api/health/public"}
@@ -231,6 +237,11 @@ def workflows(_: None = Depends(auth)):
 def add_workflow(item: WorkflowInput, _: None = Depends(auth)):
     if item.mode == "codex" and query("SELECT * FROM provider_limits WHERE provider='codex'", one=True):
         raise HTTPException(429, "Codex usage limit is active; manual continuation required")
+    if item.mode == "codex":
+        from app.execution_security import security_status
+        status = security_status()
+        if not status["enabled"]:
+            raise HTTPException(503, status["reason"])
     p = project(item.project_id)
     wid = str(uuid.uuid4())
     base = subprocess.run(["git", "-C", p["path"], "rev-parse", p["branch"]], capture_output=True, text=True, timeout=10)
@@ -656,6 +667,9 @@ def run_workflow(wid: str):
     try:
         w = require_workflow(wid)
         p = project(w["project_id"])
+        if not query("SELECT 1 FROM approvals WHERE workflow_id=? AND state='approved' LIMIT 1", (wid,), True):
+            transition(wid, "blocked", "Scoped workflow approval is missing")
+            return
         if w["state"] == "cancelled":
             return
         transition(wid, "implementing")

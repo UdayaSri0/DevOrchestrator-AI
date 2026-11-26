@@ -47,6 +47,32 @@ def test_required_isolation_fails_closed_when_unavailable(tmp_path, monkeypatch)
         run(["python3", "-c", "print(1)"], tmp_path, isolation="required")
 
 
+def test_isolated_validation_hides_host_sentinel_and_symlink_escape(tmp_path):
+    worktree = tmp_path / "candidate"
+    worktree.mkdir()
+    sentinel = tmp_path / "synthetic-credential"
+    sentinel.write_text("fixture-only")
+    (worktree / "escape").symlink_to(sentinel)
+    script = worktree / "test_boundary.py"
+    script.write_text("""import os
+from pathlib import Path
+print('link_read=' + str(Path('/workspace/escape').exists()))
+print('host_read=' + str(Path('""" + str(sentinel) + """').exists()))
+print('shared_tmp=' + str(Path('/tmp/devorch-phase2d-host-sentinel').exists()))
+print('ssh_agent=' + str('SSH_AUTH_SOCK' in os.environ))
+print('home=' + os.environ['HOME'])
+""")
+    before = script.read_bytes()
+    result = run(["python3", "test_boundary.py"], worktree, isolation="required")
+    assert result.returncode == 0
+    assert "link_read=False" in result.stdout
+    assert "host_read=False" in result.stdout
+    assert "shared_tmp=False" in result.stdout
+    assert "ssh_agent=False" in result.stdout
+    assert "home=/tmp" in result.stdout
+    assert script.read_bytes() == before
+
+
 def test_streaming_output_redacts_secrets_and_caps_output(tmp_path):
     chunks = []
     async def exercise():

@@ -64,8 +64,11 @@ def run_codex(
     binary = shutil.which("codex")
     if not binary:
         raise CodexFailure("unavailable", "Codex CLI is unavailable")
-    if role == "codex_developer":
-        raise CodexFailure("isolation_unavailable", "Real Codex development is blocked: workspace-write permitted writes outside the approved worktree in the Phase 2C boundary probe")
+    from app.execution_security import require_secure_agent
+    try:
+        require_secure_agent(role, cwd)
+    except (RuntimeError, ValueError) as exc:
+        raise CodexFailure("isolation_unavailable", str(exc)) from exc
     data_dir.mkdir(parents=True, exist_ok=True)
     execution_id = str(uuid.uuid4())
     schema_path = data_dir / f"schema-{execution_id}.json"

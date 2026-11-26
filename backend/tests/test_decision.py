@@ -50,7 +50,7 @@ def test_planner_pytest_command_is_safe():
 def test_real_developer_fails_closed_on_unverified_workspace_boundary(tmp_path):
     import pytest
     from app.ai_execution import CodexFailure, run_codex
-    with pytest.raises(CodexFailure, match='outside the approved worktree') as exc:
+    with pytest.raises(CodexFailure, match='native sandbox commands can read unrelated') as exc:
         run_codex(cwd=tmp_path, prompt='test', role='codex_developer', data_dir=tmp_path,
                   emit=lambda *_: None)
     assert exc.value.category == 'isolation_unavailable'

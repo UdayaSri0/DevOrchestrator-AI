@@ -140,6 +140,12 @@ def list_approval_requests() -> object:
     return api("GET", "/api/approvals")
 
 
+@mcp.tool()
+def get_execution_security_status() -> object:
+    """Read effective real-agent execution policy and outstanding boundaries."""
+    return api("GET", "/api/execution-security/status")
+
+
 def submit_development_goal(project_id: str, goal: str, mode: str = "mock") -> object:
     """Submit a goal, which still requires backend approval before execution."""
     writable()
