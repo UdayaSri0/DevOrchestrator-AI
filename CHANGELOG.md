@@ -1,5 +1,12 @@
 # Changelog
 
+## Phase 2C — 2026-11-26
+
+- Added deterministic candidate-bound validation and review decisions, finding categories, and regression tests.
+- Fixed planner pytest option acceptance, Python executable normalization, and safe pre-development retry using persisted planning evidence.
+- Verified one real disposable workflow and local MCP stdio client communication.
+- Disabled real Codex development after an effective workspace-write probe found writes outside the approved worktree under `/tmp`.
+
 ## 0.1.0 — development
 
 ### Phase 2 checkpoint

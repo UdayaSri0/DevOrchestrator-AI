@@ -1,5 +1,13 @@
 # Phase 2 development checkpoint — 2026-11-26
 
+## Phase 2C checkpoint — 2026-11-26
+
+- Candidate-bound decision engine and regression tests implemented. Fresh disposable workflow `4ff9eee8-dfae-4900-aeec-e8d1c5bce590` completed automatically with one implementation iteration and no repair; candidate validation exit 0, independent reviewer completed, source clean.
+- Initial planner command needed safe `python` to `python3` normalization; an earlier isolated validation exit 2 occurred before the candidate. The workflow recovered the persisted plan without another AI planning call.
+- Bubblewrap fixture exited 0 and denied unrelated file reads, workspace writes, and network. Codex read-only fixture denied both tested writes. Codex developer workspace-write fixture allowed an outside `/tmp` write: high-severity boundary failure. Real development is now fail-closed.
+- Actual MCP stdio client discovered 15 read-only tools, retrieved projects, workflow, report, findings, and validation; an unregistered write tool was rejected.
+- Next task: add and verify an outer Codex developer sandbox that limits writes to the approved worktree and required session storage, then remove the fail-closed gate and repeat the live workflow.
+
 ## Recovered work
 
 The interrupted agents left a service lifecycle manager, subprocess manager, MCP extensions, SSE hook and communication UI. Their turns ended at a usage limit; their files were inspected and tested before integration. No agent completion was inferred from its interrupted status.

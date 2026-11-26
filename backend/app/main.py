@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import hashlib
 import json
 import os
 import re
@@ -72,6 +73,13 @@ def init_db():
         for name, ddl in (("plan_json", "TEXT"), ("plan_session_id", "TEXT"), ("instructions", "TEXT"), ("started_at", "TEXT")):
             if name not in columns:
                 c.execute(f"ALTER TABLE workflows ADD COLUMN {name} {ddl}")
+        finding_columns = {row[1] for row in c.execute("PRAGMA table_info(findings)")}
+        if "category" not in finding_columns:
+            c.execute("ALTER TABLE findings ADD COLUMN category TEXT NOT NULL DEFAULT 'code'")
+        for table in ("validation", "findings"):
+            columns = {row[1] for row in c.execute(f"PRAGMA table_info({table})")}
+            if "candidate_hash" not in columns:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN candidate_hash TEXT")
         c.execute("INSERT OR IGNORE INTO schema_migrations VALUES(2,?)", (now(),))
         c.execute("UPDATE workflows SET state='blocked',updated_at=? WHERE state IN ('implementing','reviewing','testing','repairing')", (now(),))
     DB.chmod(0o600)
@@ -378,7 +386,7 @@ def retry(wid: str, _: None = Depends(auth)):
     w = require_workflow(wid)
     if w["state"] not in ("failed", "blocked", "paused"):
         raise HTTPException(409, "Workflow cannot be retried")
-    if w["worktree"]:
+    if w["worktree"] and (w["iteration"] != 0 or query("SELECT 1 FROM agent_sessions WHERE workflow_id=? AND agent_id='codex_developer' LIMIT 1", (wid,), True)):
         raise HTTPException(409, "Existing worktree outcome uncertain; create a new workflow")
     if w["mode"] == "codex" and not w["plan_json"]:
         if query("SELECT * FROM provider_limits WHERE provider='codex'", one=True):
@@ -534,29 +542,33 @@ def _provider_failure(wid: str, exc):
             transition(wid, "cancelled")
     elif exc.category == "authentication_required":
         transition(wid, "blocked", "Codex authentication required")
+    elif exc.category == "isolation_unavailable":
+        transition(wid, "blocked", str(exc))
     else:
         transition(wid, "failed", str(exc))
     event(wid, "provider_error", f"{exc.category}: {str(exc)}; reset: {exc.reset_hint or 'not supplied'}")
 
 
-def independent_review(path: Path, wid: str, mode: str, diff: str):
+def independent_review(path: Path, wid: str, mode: str, diff: str, candidate_hash: str | None = None):
     if mode == "mock":
         verdict = "changes_present" if diff.strip() else "no_changes"
         event(wid, "review", f"Mock independent review of {len(diff)} diff bytes: {verdict}", "independent_code_reviewer")
         return verdict == "changes_present"
     from app.ai_execution import REVIEW_SCHEMA
-    latest_validation = query("SELECT command,exit_code,output FROM validation WHERE workflow_id=? ORDER BY id DESC LIMIT 5", (wid,))
+    latest_validation = query("SELECT command,exit_code,output,candidate_hash FROM validation WHERE workflow_id=? AND candidate_hash=? ORDER BY id DESC LIMIT 5", (wid, candidate_hash))
     prompt = ("You are an independent reviewer. Inspect the actual files and diff in this worktree. "
               "Do not modify files or execute tests; the orchestrator ran the validation in an isolated sandbox. "
               "Base the test verdict on the recorded exit codes below. Return JSON with verdict and actionable code findings. Goal: "
               + require_workflow(wid)["goal"] + "\nValidation evidence: " + json.dumps(latest_validation)
+              + "\nCandidate SHA-256 snapshot: " + str(candidate_hash)
+              + "\nGit status:\n" + git(path, "status", "--short").stdout[:5000]
               + "\nDiff:\n" + diff[:30000])
     reviewed, thread_id, sid = _codex_agent(wid, "independent_code_reviewer", path, prompt, REVIEW_SCHEMA)
     if not isinstance(reviewed, dict) or reviewed.get("verdict") not in ("pass", "fail") or not isinstance(reviewed.get("findings"), list):
         raise RuntimeError("Invalid independent review output")
     for finding in reviewed["findings"]:
-        execute("INSERT INTO findings(workflow_id,severity,detail,created_at) VALUES(?,?,?,?)",
-                (wid, finding.get("severity", "medium"), str(finding.get("detail", ""))[:2000], now()))
+        execute("INSERT INTO findings(workflow_id,severity,detail,created_at,category,candidate_hash) VALUES(?,?,?,?,?,?)",
+                (wid, finding.get("severity", "medium"), str(finding.get("detail", ""))[:2000], now(), finding.get("category", "unverified"), candidate_hash))
     message(wid, "independent_code_reviewer", "project_manager", "review", json.dumps(reviewed), sid)
     return reviewed["verdict"] == "pass" and not any(f.get("severity") in ("high", "critical") for f in reviewed["findings"])
 
@@ -581,7 +593,7 @@ def validate_command(command: str):
         if len(args) < 2 or args[1] in {"-c", "-i", "-"}:
             raise RuntimeError("Unsafe Python validation command")
         if args[1] == "-m":
-            if len(args) < 3 or args[2] != "pytest" or any(x.startswith("-") or ".." in Path(x).parts or Path(x).is_absolute() for x in args[3:]):
+            if len(args) < 3 or args[2] != "pytest" or any((x not in {"-q", "-x", "--disable-warnings"} if x.startswith("-") else ".." in Path(x).parts or Path(x).is_absolute()) for x in args[3:]):
                 raise RuntimeError("Unsafe Python validation command")
         elif args[1].startswith("-") or not Path(args[1]).name.startswith("test_") or ".." in Path(args[1]).parts or Path(args[1]).is_absolute():
             raise RuntimeError("Unsafe Python validation command")
@@ -590,11 +602,13 @@ def validate_command(command: str):
     return args
 
 
-def run_validation(path: Path, wid: str, commands: list[str]):
+def run_validation(path: Path, wid: str, commands: list[str], candidate_hash: str | None = None):
     from app.process_manager import run_process
     all_pass = True
     for command in commands[:20]:
         args = validate_command(command)
+        if args[0] == "python":
+            args[0] = "python3"
         if args[:2] == ["git", "diff"]:
             args = ["git", "--no-pager", "diff", "--no-ext-diff", *args[2:]]
             isolation = "none"
@@ -605,8 +619,8 @@ def run_validation(path: Path, wid: str, commands: list[str]):
         result = asyncio.run(run_process(args, cwd=path, timeout=120, cancel_event=RUN_CANCEL.get(wid),
             on_output=on_output, secrets=[TOKEN], isolation=isolation, network=False))
         output = (result.stdout + "\n" + result.stderr)[-20000:]
-        execute("INSERT INTO validation(workflow_id,command,exit_code,output,created_at) VALUES(?,?,?,?,?)",
-                (wid, command, result.returncode, redact(output), now()))
+        execute("INSERT INTO validation(workflow_id,command,exit_code,output,created_at,candidate_hash) VALUES(?,?,?,?,?,?)",
+                (wid, command, result.returncode, redact(output), now(), candidate_hash))
         execute("INSERT INTO agent_sessions(id,workflow_id,agent_id,provider,thread_id,status,started_at,ended_at) VALUES(?,?,?,?,?,?,?,?)",
                 (result.execution_id, wid, "testing_qa", "local_process", None, result.status, now(), now()))
         message(wid, "testing_qa", "project_manager", "validation", f"{command}: exit {result.returncode}; {result.status}", result.execution_id)
@@ -615,6 +629,24 @@ def run_validation(path: Path, wid: str, commands: list[str]):
         if result.cancelled:
             break
     return all_pass
+
+
+def candidate_snapshot(path: Path) -> str:
+    """Hash candidate file names, modes and contents, including untracked files."""
+    digest = hashlib.sha256()
+    for item in sorted(path.rglob("*")):
+        if ".git" in item.relative_to(path).parts:
+            continue
+        relative = item.relative_to(path).as_posix().encode()
+        if item.is_symlink():
+            payload = ("link:" + os.readlink(item)).encode()
+        elif item.is_file():
+            payload = item.read_bytes()
+        else:
+            continue
+        digest.update(len(relative).to_bytes(8, "big") + relative)
+        digest.update(len(payload).to_bytes(8, "big") + payload)
+    return digest.hexdigest()
 
 
 def run_workflow(wid: str):
@@ -655,7 +687,8 @@ def run_workflow(wid: str):
         review_passed = False
         diff = None
         max_iterations = 5 if w["mode"] == "mock" else 2
-        previous_diff = ""
+        previous_candidate = None
+        previous_findings = None
         for iteration in range(w["iteration"] + 1, max_iterations + 1):
             state = require_workflow(wid)["state"]
             if state in ("cancelled", "paused"):
@@ -673,34 +706,49 @@ def run_workflow(wid: str):
                 codex_execute(path, wid, goal)
             if require_workflow(wid)["state"] in ("cancelled", "paused"):
                 return
-            transition(wid, "reviewing")
+            candidate = candidate_snapshot(path)
+            event(wid, "candidate", candidate, "codex_developer")
+            if previous_candidate == candidate:
+                transition(wid, "failed", "Repair produced no candidate change")
+                break
             result = git(path, "diff", "--no-ext-diff", "--")
             diff = result.stdout
             if result.returncode or not diff.strip():
                 raise RuntimeError("Developer produced no inspectable diff")
-            if iteration > 1 and diff == previous_diff:
-                transition(wid, "failed", "Repeated iteration without meaningful diff progress")
-                break
-            previous_diff = diff
             transition(wid, "testing")
-            passed = run_validation(path, wid, commands)
+            passed = run_validation(path, wid, commands, candidate)
+            validation_candidate = candidate_snapshot(path)
             if require_workflow(wid)["state"] in ("cancelled", "paused"):
                 return
             transition(wid, "reviewing")
-            review_passed = independent_review(path, wid, w["mode"], diff)
-            if passed and review_passed:
+            prior_finding_id = query("SELECT COALESCE(MAX(id),0) AS id FROM findings WHERE workflow_id=?", (wid,), True)["id"]
+            review_passed = independent_review(path, wid, w["mode"], diff, candidate)
+            from app.decision import Verdict, decide
+            review_candidate = candidate_snapshot(path)
+            recent = query("SELECT exit_code FROM validation WHERE workflow_id=? AND candidate_hash=? ORDER BY id DESC LIMIT ?", (wid, candidate, len(commands)))
+            finding_rows = query("SELECT severity,detail,category FROM findings WHERE workflow_id=? AND candidate_hash=? AND id>? ORDER BY id DESC", (wid, candidate, prior_finding_id))
+            findings_for_decision = [f for f in finding_rows if f["detail"] not in ("Validation failed", "Independent review found issues")]
+            decision = decide(candidate=candidate, validation_candidate=validation_candidate,
+                review_candidate=review_candidate, exit_codes=[x["exit_code"] for x in recent],
+                findings=findings_for_decision, review_verdict="pass" if review_passed else "fail",
+                iteration=iteration, max_iterations=max_iterations, previous_candidate=previous_candidate,
+                previous_findings=previous_findings)
+            event(wid, "decision", f"{decision.verdict}: {decision.reason}; candidate {candidate}", "project_manager")
+            if decision.verdict == Verdict.PASS:
                 transition(wid, "completed")
                 break
-            detail = "Validation failed" if not passed else "Independent review found issues"
-            execute("INSERT INTO findings(workflow_id,severity,detail,created_at) VALUES(?,?,?,?)", (wid, "high", detail, now()))
-            message(wid, "project_manager", "codex_developer", "repair", detail)
-            if iteration < max_iterations:
-                transition(wid, "repairing", detail)
-        if require_workflow(wid)["state"] not in ("completed", "cancelled", "paused", "waiting_for_usage_limit", "failed"):
+            if decision.verdict != Verdict.REPAIR_REQUIRED:
+                transition(wid, "failed" if decision.verdict == Verdict.FAILED else "blocked", decision.reason)
+                break
+            previous_candidate = candidate
+            previous_findings = {f["detail"] for f in findings_for_decision}
+            message(wid, "project_manager", "codex_developer", "repair", decision.reason)
+            transition(wid, "repairing", decision.reason)
+        if require_workflow(wid)["state"] not in ("completed", "cancelled", "paused", "waiting_for_usage_limit", "blocked", "failed"):
             transition(wid, "failed", "Repair limit or mock steps exhausted")
         report = {"goal": w["goal"], "mode": w["mode"], "base_commit": w["base_commit"], "worktree": str(path),
             "diff": diff or "", "baseline_passed": initial, "validation_passed": passed, "review_passed": review_passed,
-            "iterations": require_workflow(wid)["iteration"], "completed_at": now()}
+            "iterations": require_workflow(wid)["iteration"], "candidate_hash": candidate_snapshot(path), "completed_at": now()}
         execute("UPDATE workflows SET report=? WHERE id=?", (json.dumps(report), wid))
     except CodexFailure as exc:
         _provider_failure(wid, exc)

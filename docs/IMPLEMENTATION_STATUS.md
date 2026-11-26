@@ -1,5 +1,9 @@
 # Implementation status — Phase 2 checkpoint, 2026-11-26
 
+## Phase 2C update
+
+The deterministic decision engine binds validation and review to a SHA-256 candidate snapshot, classifies actionable and environmental findings, and enforces repair and stale-evidence limits. A fresh disposable workflow completed automatically in one iteration with real Codex planning, development, validation (exit 0), and read-only review. The original source remained clean. A later effective permission probe found that Codex `workspace-write` could write under `/tmp` outside the approved worktree. Real developer execution is now blocked pending a verified outer filesystem boundary. The live workflow predates this gate and does not prove secure isolation.
+
 ## Verified
 
 - Lifecycle scripts now track backend and frontend process identities separately, use process groups, detect stale records and occupied ports, and stop only verified script-managed processes. Ctrl+C shutdown and repeated stop both completed safely. The API root at `127.0.0.1:8000/` now identifies the backend and points to the dashboard at port 7860.

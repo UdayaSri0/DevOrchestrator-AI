@@ -26,8 +26,9 @@ REVIEW_SCHEMA = {"type": "object", "properties": {
     "verdict": {"type": "string", "enum": ["pass", "fail"]},
     "findings": {"type": "array", "items": {"type": "object", "properties": {
         "severity": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+        "category": {"type": "string", "enum": ["code", "security", "environment", "sandbox", "dependency", "unverified", "informational"]},
         "detail": {"type": "string"},
-    }, "required": ["severity", "detail"], "additionalProperties": False}},
+    }, "required": ["severity", "category", "detail"], "additionalProperties": False}},
 }, "required": ["verdict", "findings"], "additionalProperties": False}
 DEVELOPER_SCHEMA = {"type": "object", "properties": {
     "summary": {"type": "string"},
@@ -63,6 +64,8 @@ def run_codex(
     binary = shutil.which("codex")
     if not binary:
         raise CodexFailure("unavailable", "Codex CLI is unavailable")
+    if role == "codex_developer":
+        raise CodexFailure("isolation_unavailable", "Real Codex development is blocked: workspace-write permitted writes outside the approved worktree in the Phase 2C boundary probe")
     data_dir.mkdir(parents=True, exist_ok=True)
     execution_id = str(uuid.uuid4())
     schema_path = data_dir / f"schema-{execution_id}.json"
@@ -72,7 +75,7 @@ def run_codex(
         schema_path.chmod(0o600)
     args = [binary, "exec"]
     if resume_thread:
-        args += ["resume", resume_thread]
+        args += ["resume", "-c", 'sandbox_mode="workspace-write"' if role == "codex_developer" else 'sandbox_mode="read-only"', resume_thread]
     else:
         args += ["--sandbox", "workspace-write" if role == "codex_developer" else "read-only", "-C", str(cwd)]
     args += ["--json"]
