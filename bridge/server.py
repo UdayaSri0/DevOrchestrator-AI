@@ -146,6 +146,26 @@ def get_execution_security_status() -> object:
     return api("GET", "/api/execution-security/status")
 
 
+@mcp.tool()
+def get_provider_capabilities() -> object:
+    """Read provider availability, authentication and verified execution capabilities."""
+    return api("GET", "/api/providers/capabilities")
+
+
+@mcp.tool()
+def get_project_mailbox(project_id: str) -> object:
+    """Read persistent development communication for a registered project."""
+    return api("GET", f"/api/projects/{valid_id(project_id)}/mailbox")
+
+
+@mcp.tool()
+def get_mailbox_export(project_id: str, format: str = "json") -> object:
+    """Export the project mailbox as structured JSON or Markdown."""
+    if format not in {"json", "markdown"}:
+        raise ToolError("Format must be json or markdown")
+    return api("GET", f"/api/projects/{valid_id(project_id)}/mailbox/export-{format}")
+
+
 def submit_development_goal(project_id: str, goal: str, mode: str = "mock") -> object:
     """Submit a goal, which still requires backend approval before execution."""
     writable()
@@ -154,6 +174,19 @@ def submit_development_goal(project_id: str, goal: str, mode: str = "mock") -> o
     if mode not in ("mock", "codex"):
         raise ToolError("Unsupported mode")
     return api("POST", "/api/workflows", {"project_id": valid_id(project_id), "goal": goal, "mode": mode})
+
+
+def submit_mailbox_message(project_id: str, sender: str, recipient: str, message_type: str,
+                           payload: dict, correlation_id: str, idempotency_key: str,
+                           workflow_id: str | None = None) -> object:
+    """Store a scoped communication request; this never launches a workflow."""
+    writable()
+    if message_type not in {"development_request", "agent_result", "review_request", "review_feedback", "validation_report", "security_blocker", "approval_request", "workflow_completion"}:
+        raise ToolError("Unsupported mailbox message type")
+    return api("POST", "/api/mailbox", {"project_id": valid_id(project_id),
+        "workflow_id": valid_id(workflow_id) if workflow_id else None,
+        "sender": sender, "recipient": recipient, "message_type": message_type,
+        "payload": payload, "correlation_id": correlation_id, "idempotency_key": idempotency_key})
 
 
 def submit_review_feedback(workflow_id: str, text: str) -> object:
@@ -190,7 +223,8 @@ def request_task_cancellation(workflow_id: str) -> object:
 
 if WRITE_ENABLED:
     for tool in (submit_development_goal, submit_review_feedback, request_task_retry,
-                 continue_after_usage_limit, request_review_recheck, request_task_cancellation):
+                 continue_after_usage_limit, request_review_recheck, request_task_cancellation,
+                 submit_mailbox_message):
         mcp.tool()(tool)
 
 

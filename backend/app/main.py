@@ -64,6 +64,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS agent_sessions(id TEXT PRIMARY KEY,workflow_id TEXT NOT NULL REFERENCES workflows(id),agent_id TEXT NOT NULL,provider TEXT NOT NULL,thread_id TEXT,status TEXT NOT NULL,started_at TEXT NOT NULL,ended_at TEXT);
         CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,workflow_id TEXT NOT NULL REFERENCES workflows(id),sender TEXT NOT NULL,recipient TEXT NOT NULL,kind TEXT NOT NULL,content TEXT NOT NULL,execution_id TEXT,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS provider_limits(provider TEXT PRIMARY KEY,blocked_at TEXT NOT NULL,reset_hint TEXT);
+        CREATE TABLE IF NOT EXISTS mailbox(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),workflow_id TEXT REFERENCES workflows(id),sender TEXT NOT NULL,recipient TEXT NOT NULL,message_type TEXT NOT NULL,created_at TEXT NOT NULL,payload_json TEXT NOT NULL,status TEXT NOT NULL,correlation_id TEXT NOT NULL,idempotency_key TEXT NOT NULL,UNIQUE(project_id,idempotency_key));
         """)
         columns = {row[1] for row in c.execute("PRAGMA table_info(events)")}
         for name in ("agent_id", "execution_id"):
@@ -136,6 +137,17 @@ class WorkflowInput(BaseModel):
     mode: Literal["mock", "codex"] = "mock"
 
 
+class MailboxInput(BaseModel):
+    project_id: str
+    workflow_id: str | None = None
+    sender: str = Field(min_length=1, max_length=120)
+    recipient: str = Field(min_length=1, max_length=120)
+    message_type: Literal["development_request", "agent_result", "review_request", "review_feedback", "validation_report", "security_blocker", "approval_request", "workflow_completion"]
+    payload: dict
+    correlation_id: str = Field(min_length=1, max_length=120)
+    idempotency_key: str = Field(min_length=1, max_length=120)
+
+
 class InstructionInput(BaseModel):
     text: str = Field(min_length=1, max_length=10000)
 
@@ -156,6 +168,21 @@ def health(_: None = Depends(auth)):
 def execution_security_status(_: None = Depends(auth)):
     from app.execution_security import security_status
     return security_status()
+
+
+@app.get("/api/providers/capabilities")
+def provider_capabilities(_: None = Depends(auth)):
+    from app.execution_security import security_status
+    security = security_status()
+    codex = codex_status()
+    return [{"provider": "codex_cli", "available": codex["available"],
+        "authenticated": codex["authenticated"], "workspace_read_isolation": False,
+        "workspace_write_isolation": False, "network_isolation": False,
+        "credential_isolation": False, "cancellation": True,
+        "supported_roles": ["project_manager", "codex_developer", "independent_code_reviewer"],
+        "execution_enabled": False, "verification_timestamp": None,
+        "configuration_fingerprint": security["fingerprint"],
+        "blocking_reason": security["reason"]}]
 
 
 @app.get("/")
@@ -320,6 +347,80 @@ def findings(wid: str, _: None = Depends(auth)):
 @app.get("/api/approvals")
 def approvals(_: None = Depends(auth)):
     return query("SELECT * FROM approvals ORDER BY created_at DESC")
+
+
+def _mailbox_row(row: dict) -> dict:
+    return {**row, "payload": json.loads(row.pop("payload_json"))}
+
+
+@app.post("/api/mailbox", status_code=201)
+def post_mailbox(item: MailboxInput, _: None = Depends(auth)):
+    project(item.project_id)
+    if item.workflow_id and require_workflow(item.workflow_id)["project_id"] != item.project_id:
+        raise HTTPException(409, "Workflow belongs to another project")
+    raw_payload = json.dumps(item.payload, sort_keys=True, separators=(",", ":"))
+    if len(raw_payload) > 20000:
+        raise HTTPException(413, "Mailbox payload is too large")
+    payload_json = redact(raw_payload)
+    with DB_LOCK, db() as c:
+        existing = c.execute("SELECT * FROM mailbox WHERE project_id=? AND idempotency_key=?", (item.project_id, item.idempotency_key)).fetchone()
+        if existing:
+            row = dict(existing)
+            if (row["workflow_id"], row["sender"], row["recipient"], row["message_type"], row["payload_json"], row["correlation_id"]) != (item.workflow_id, item.sender, item.recipient, item.message_type, payload_json, item.correlation_id):
+                raise HTTPException(409, "Idempotency key already used for another message")
+            return _mailbox_row(row)
+        mid = str(uuid.uuid4())
+        c.execute("INSERT INTO mailbox VALUES(?,?,?,?,?,?,?,?,?,?,?)", (mid, item.project_id, item.workflow_id, item.sender, item.recipient, item.message_type, now(), payload_json, "pending", item.correlation_id, item.idempotency_key))
+        row = dict(c.execute("SELECT * FROM mailbox WHERE id=?", (mid,)).fetchone())
+    return _mailbox_row(row)
+
+
+@app.get("/api/mailbox")
+def get_mailbox(project_id: str, workflow_id: str | None = None, after: str | None = None, limit: int = 100, _: None = Depends(auth)):
+    project(project_id)
+    if not 1 <= limit <= 500:
+        raise HTTPException(400, "Invalid mailbox limit")
+    sql = "SELECT * FROM mailbox WHERE project_id=?"
+    params: list = [project_id]
+    if workflow_id:
+        sql += " AND workflow_id=?"
+        params.append(workflow_id)
+    if after:
+        sql += " AND created_at>?"
+        params.append(after)
+    sql += " ORDER BY created_at,id LIMIT ?"
+    params.append(limit)
+    return [_mailbox_row(row) for row in query(sql, params)]
+
+
+@app.get("/api/mailbox/export")
+def export_mailbox(project_id: str, format: Literal["json", "markdown"] = "json", _: None = Depends(auth)):
+    rows = get_mailbox(project_id, limit=500)
+    if format == "json":
+        return {"project_id": project_id, "messages": rows}
+    lines = [f"# Development mailbox for {project_id}"]
+    for row in rows:
+        lines.extend(("", f"## {row['message_type']} · {row['id']}",
+                      f"- Time: {row['created_at']}", f"- From: {row['sender']}",
+                      f"- To: {row['recipient']}", f"- Status: {row['status']}",
+                      f"- Correlation: {row['correlation_id']}", "", "```json",
+                      json.dumps(row["payload"], indent=2), "```"))
+    return {"markdown": "\n".join(lines) + "\n"}
+
+
+@app.get("/api/projects/{pid}/mailbox")
+def project_mailbox(pid: str, _: None = Depends(auth)):
+    return get_mailbox(pid)
+
+
+@app.get("/api/projects/{pid}/mailbox/export-json")
+def project_mailbox_json(pid: str, _: None = Depends(auth)):
+    return export_mailbox(pid, "json")
+
+
+@app.get("/api/projects/{pid}/mailbox/export-markdown")
+def project_mailbox_markdown(pid: str, _: None = Depends(auth)):
+    return export_mailbox(pid, "markdown")
 
 
 @app.get("/api/agents")

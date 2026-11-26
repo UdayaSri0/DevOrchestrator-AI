@@ -55,3 +55,19 @@ def test_workflow_runner_requires_scoped_approval(tmp_path, monkeypatch):
     main.run_workflow(workflow_id)
     assert main.require_workflow(workflow_id)["state"] == "blocked"
     assert main.require_workflow(workflow_id)["worktree"] is None
+
+
+def test_provider_capabilities_do_not_claim_unverified_isolation(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEVORCH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("DEVORCH_TOKEN", "fixture-token")
+    import app.main as main
+    main = importlib.reload(main)
+    monkeypatch.setattr(main, "codex_status", lambda: {"available": True, "authenticated": True})
+    response = TestClient(main.app).get("/api/providers/capabilities", headers={"Authorization": "Bearer fixture-token"})
+    assert response.status_code == 200
+    codex = response.json()[0]
+    assert codex["authenticated"] is True and codex["execution_enabled"] is False
+    assert codex["workspace_read_isolation"] is False
+    assert codex["credential_isolation"] is False
+    assert codex["verification_timestamp"] is None
+    assert len(codex["configuration_fingerprint"]) == 64
