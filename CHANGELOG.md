@@ -1,5 +1,11 @@
 # Changelog
 
+## Personal local plugin setup — 2026-11-26
+
+- Installed DevOrchestrator AI in a personal local plugin marketplace and registered a read-only Codex MCP server.
+- Hardened the plugin launcher to use the application's private local token file at runtime and force read-only tools.
+- Added launcher permission regression tests and verified 19 read-only MCP tools against the running loopback backend.
+
 ## Phase 2E — 2026-11-26
 
 - Added provider capability reporting and a persistent authenticated, idempotent project mailbox with JSON/Markdown exports.

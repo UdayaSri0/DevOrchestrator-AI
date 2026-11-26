@@ -1,5 +1,9 @@
 # Implementation status — Phase 2 checkpoint, 2026-11-26
 
+## Personal plugin connection update
+
+A personal local marketplace and Codex MCP entry are configured without a token in either manifest. The packaged launcher now reads the application's own user-owned mode-600 token file and forces read-only MCP mode. The DevOrchestrator repository is registered in the local backend; a compatible MCP client discovered 19 read-only tools and retrieved that project and security status. Actual ChatGPT Chat loading awaits desktop restart and in-app verification. Real Codex development execution remains blocked by the independent security policy.
+
 ## Phase 2E communication and provider checkpoint
 
 A local official-format plugin example now lives in `integrations/chatgpt-plugin/` and launches the existing authenticated stdio MCP bridge. The read-only bridge has 19 tools; the optional write switch has 26 total. A persistent project-scoped mailbox stores typed messages with correlation and idempotency keys, authenticates every API request, and exports JSON or Markdown. Provider capabilities report availability, authentication, isolation, cancellation, roles, fingerprint and blocking reason. Real Codex execution remains blocked: the installed 0.172.0 granular profile probe failed before any agent command ran because its packaged Codex binary was unavailable inside the profile's Bubblewrap mount. No secure live workflow was attempted.
