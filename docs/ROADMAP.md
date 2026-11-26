@@ -1,9 +1,6 @@
 # Roadmap
 
-1. Functional core: project registration, durable workflow states, mock and Codex CLI providers.
-2. Automated repair loop: isolated Git worktrees, independent review, real validation evidence, scoped approvals, restart recovery.
-3. Dashboard: project, workflow, agent, review, test and approval views backed by the API.
-4. Bridge: authenticated REST and restricted MCP tools. Optional GitHub and OpenAI API adapters only after verified support.
-5. Hardening: security audit, wider integration tests, packaging and release checks.
-
-The implementation status document records what actually works; this roadmap is not a completion claim.
+1. **Phase 2 core:** lifecycle management, isolated validation, real Codex planner/developer/reviewer, durable events and usage-limit recovery. Implemented with the verification limits in `IMPLEMENTATION_STATUS.md`.
+2. **Next:** fresh live two-step repair demonstration; independent security auditor; external isolation audit for Codex; stronger secret storage and cancellation tests against live processes.
+3. **After core verification:** full agent configuration, GitHub issue/PR/CI integration, optional paid API orchestration, and secure remote MCP connectivity.
+4. **Release hardening:** broader negative tests, dependency review, migration backup/restore drill, packaging, and release checklist.

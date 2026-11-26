@@ -1,3 +1,7 @@
 # Security
 
-Bind the service to `127.0.0.1` and keep its bearer token private. Register only trusted local Git repositories. Approval is scoped to an exact workflow operation. Never permit automatic privileged hardware actions. Treat repository content and agent output as untrusted input. Back up the data directory with the service stopped. Do not expose the service to a public interface without a separately designed authenticated proxy and threat review.
+The dashboard and API bind to loopback. The API uses a private bearer token. Keep the application data directory at mode 0700 and its database/token files at mode 0600. Register only repositories you control and inspect exact approval scopes before execution.
+
+Repository-controlled validation runs through Bubblewrap with a read-only worktree, private `/tmp`, minimal environment and no network. If Bubblewrap cannot establish isolation, validation fails closed. `git diff --check` is a narrowly allowed read-only host command. Codex CLI execution uses the installed CLI's `workspace-write` developer and `read-only` reviewer sandbox options with no approval-bypass flag. Codex is not wrapped in the Bubblewrap validation sandbox because it needs supported authentication and model network access; this boundary needs further review.
+
+Worktrees prevent source-tree changes but are not security sandboxes. Agent output, repository files, issue text and command logs remain untrusted. The app does not perform privileged hardware operations, sudo, GitHub publication, push, merge or release. The browser stores the local token in localStorage, so use a trusted local browser profile. Do not expose local ports publicly.
