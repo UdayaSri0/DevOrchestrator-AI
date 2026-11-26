@@ -1,5 +1,9 @@
 # Codex integration
 
+## Phase 2D real execution policy
+
+Codex CLI 0.172.0 and existing ChatGPT authentication were available during probes. Native CLI overrides outrank trusted project config, per [OpenAI configuration precedence](https://learn.chatgpt.com/docs/config-file/config-basic). [OpenAI advanced configuration](https://learn.chatgpt.com/docs/config-file/config-advanced) documents workspace-write `/tmp` exclusions and shell environment controls. An effective probe showed write exclusion but not host-read exclusion. [OpenAI permissions profiles](https://learn.chatgpt.com/docs/permissions) describe narrower filesystem grants, but the installed `codex sandbox -P` helper failed before its test command started. No unverified profile is enabled. The application returns HTTP 503 for new real workflows and exposes `/api/execution-security/status`; existing ChatGPT login does not imply execution authorization. The next implementation must verify both client authentication and agent command isolation before removing the gate.
+
 The installed Codex CLI was 0.172.0 during development. Its help confirms `codex exec` for noninteractive execution, `codex exec resume` for continuation, `codex exec review`, `codex mcp add`, and `codex login status`. `codex login status` reported “Logged in using ChatGPT”; this does not by itself verify a live orchestrated execution.
 
 To connect Codex to a running local DevOrchestrator backend, install project dependencies and export `DEVORCH_TOKEN` in the shell. Run the following command, replacing the absolute path with your checkout path:

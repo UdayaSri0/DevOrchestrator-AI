@@ -1,5 +1,9 @@
 # Implementation status — Phase 2 checkpoint, 2026-11-26
 
+## Phase 2D execution boundary
+
+Real Codex execution remains disabled. Installed Codex CLI 0.172.0 accepts `sandbox_workspace_write.exclude_tmpdir_env_var=true` and `exclude_slash_tmp=true`; an effective probe then denied writing a shared `/tmp` sentinel but still allowed reading it. That native behavior does not meet DevOrchestrator's stricter host-read policy. A Bubblewrap validation process meets the tested file and network restrictions, but wrapping the authenticated Codex client would expose its authentication store to agent-controlled commands unless a separate broker or verified permission boundary is added. A central fail-closed policy now blocks all real Codex roles, rejects new real workflows, and reports status via API, dashboard, and MCP.
+
 ## Phase 2C update
 
 The deterministic decision engine binds validation and review to a SHA-256 candidate snapshot, classifies actionable and environmental findings, and enforces repair and stale-evidence limits. A fresh disposable workflow completed automatically in one iteration with real Codex planning, development, validation (exit 0), and read-only review. The original source remained clean. A later effective permission probe found that Codex `workspace-write` could write under `/tmp` outside the approved worktree. Real developer execution is now blocked pending a verified outer filesystem boundary. The live workflow predates this gate and does not prove secure isolation.

@@ -1,5 +1,11 @@
 # Changelog
 
+## Phase 2D — 2026-11-26
+
+- Added a central fail-closed real-agent execution policy, authenticated status API, dashboard indicator, and read-only MCP security-status tool.
+- Verified native Codex `/tmp` exclusions block writes but not reads of a synthetic shared-host sentinel; retained the real-agent execution block.
+- Added three regression tests; existing mock workflows and MCP read tools remain available.
+
 ## Phase 2C — 2026-11-26
 
 - Added deterministic candidate-bound validation and review decisions, finding categories, and regression tests.

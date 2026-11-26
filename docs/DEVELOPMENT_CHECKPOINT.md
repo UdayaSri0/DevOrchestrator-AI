@@ -1,5 +1,13 @@
 # Phase 2 development checkpoint — 2026-11-26
 
+## Phase 2D checkpoint — 2026-11-26
+
+- Codex CLI: 0.172.0. Native `exclude_slash_tmp` denied writing `/tmp/devorch-phase2d-host-sentinel` (exit 1) but permitted reading it (exit 0); approved workspace write exited 0. The sentinel remained unchanged. This confirms the prior `/tmp` target was shared host storage, not private temporary storage.
+- `codex sandbox -P` with a restricted named permission profile failed before executing its probe: the packaged Codex binary was unavailable inside its Bubblewrap mount. This is not permission evidence.
+- Central execution policy blocks planner, developer, and reviewer launches and new real workflows with an actionable diagnostic. It uses a code-owned revision and executable identity fingerprint; no database flag can enable it. Authenticated status is available through API, dashboard, and a new read-only MCP tool.
+- Actual MCP stdio client discovered 16 read-only tools, retrieved security status and prior evidence, and rejected an unregistered write tool.
+- No fresh secure live workflow was run because host-read and authentication separation remain unverified. Next: implement a broker or verified agent command profile that hides host files and credentials while preserving client authentication, then perform effective probes and one fresh workflow.
+
 ## Phase 2C checkpoint — 2026-11-26
 
 - Candidate-bound decision engine and regression tests implemented. Fresh disposable workflow `4ff9eee8-dfae-4900-aeec-e8d1c5bce590` completed automatically with one implementation iteration and no repair; candidate validation exit 0, independent reviewer completed, source clean.

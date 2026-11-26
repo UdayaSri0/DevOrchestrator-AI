@@ -1,5 +1,9 @@
 # Threat model
 
+## Phase 2D agent execution trust boundary
+
+The trusted orchestrator holds workflow approvals and invokes Codex. Codex itself needs authenticated network access and persistent session state; repository instructions and model-generated commands are untrusted. The native workspace-write sandbox restricts writes when `/tmp` exclusions are applied, but allowed reading a synthetic unrelated host sentinel. An outer Bubblewrap mount namespace can hide host paths, yet placing the Codex authentication store inside that namespace without a further separation would expose it to untrusted commands. A Git worktree also references metadata in the source repository, so mounting source Git metadata writable is prohibited. The required mitigation is a brokered authentication/client boundary plus an isolated command workspace or an effectively verified native permission profile. Until then all real agents are blocked; mock workflows and Bubblewrap validation remain separate trust domains.
+
 Assets: registered repositories, local credentials, task history, process permissions and GitHub account access. Boundaries: browser to API, MCP client to bridge, repository text to agent prompt, agent output to orchestration decisions, and process to host. Repository content and model output are untrusted.
 
 Controls: localhost binding, bearer authentication, explicit project registration, canonical paths, argument-array subprocesses, bounded/redacted output, process group termination, timeouts, approval scopes and no automatic GitHub writes. Repository validation runs with Bubblewrap filesystem and network isolation; its worktree is read-only and unrelated home files are hidden. Isolation setup failure stops execution. Codex's own sandbox is selected by role; an independent outer isolation audit is still needed. No privileged hardware test is allowed automatically.

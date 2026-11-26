@@ -1,5 +1,9 @@
 # Security
 
+## Phase 2D boundary analysis
+
+Codex's native workspace-write defaults had allowed a write to shared host `/tmp`. CLI overrides `sandbox_workspace_write.exclude_tmpdir_env_var=true`, `exclude_slash_tmp=true`, and `network_access=false` denied the tested `/tmp` write while leaving a read of the same synthetic host sentinel available. This is expected from a write-oriented sandbox but violates DevOrchestrator's policy against unrelated host reads. The existing Bubblewrap validation sandbox has a private `/tmp`, a read-only approved workspace, hidden unrelated files, and no network, but cannot be reused unchanged for an authenticated Codex client: mounting the host's authentication state for the client would make it potentially visible to agent commands. No credentials were read or copied during this investigation. Real Codex execution remains blocked. The security status fingerprint changes with the code policy revision or Codex/Bubblewrap binary identity; it is diagnostic, not proof of verification.
+
 ## Phase 2C effective boundary result
 
 On 2026-11-26, harmless disposable probes showed: Bubblewrap validation could read its workspace but could not write there, read an unrelated repository file, or connect to the network (probe exit 0). Codex `--sandbox read-only` denied writes inside and outside a disposable repository. Codex `--sandbox workspace-write` allowed writes both inside and to `/tmp/devorch-outside-probe.txt` (agent command exit 0). This is a high-severity isolation failure. Real developer execution is disabled in `run_codex` until an additional, effectively tested filesystem boundary is implemented. Do not remove that gate based solely on CLI configuration.
