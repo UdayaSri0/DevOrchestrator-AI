@@ -30,6 +30,13 @@ def client(tmp_path, monkeypatch):
     return TestClient(main.app), main
 
 
+def test_local_token_bootstrap_endpoint_does_not_exist(tmp_path, monkeypatch):
+    c, _ = client(tmp_path, monkeypatch)
+    response = c.get("/api/local-auth/bootstrap")
+    assert response.status_code == 404
+    assert "test-secret" not in response.text
+
+
 def test_auth_and_complete_mock_workflow(tmp_path, monkeypatch):
     c, m = client(tmp_path, monkeypatch)
     assert c.get("/api/projects").status_code == 401

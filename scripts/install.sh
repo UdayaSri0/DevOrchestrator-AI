@@ -10,8 +10,11 @@ command -v node >/dev/null || { echo 'node is required' >&2; exit 1; }
 command -v npm >/dev/null || { echo 'npm is required' >&2; exit 1; }
 if [[ ! -x "$ROOT/backend/.venv/bin/uvicorn" || ! -x "$ROOT/frontend/node_modules/.bin/vite" ]]; then "$ROOT/scripts/setup.sh"; fi
 (cd "$ROOT/frontend" && npm run build)
-mkdir -p "$PREFIX" "$BIN" "$APPS"
-cp -a "$ROOT/backend" "$ROOT/frontend" "$ROOT/scripts" "$PREFIX/"
+mkdir -p "$PREFIX/backend" "$PREFIX/frontend/dist" "$PREFIX/scripts" "$BIN" "$APPS"
+cp -a "$ROOT/backend/." "$PREFIX/backend/"
+rm -rf "$PREFIX/frontend/dist"
+cp -a "$ROOT/frontend/dist" "$PREFIX/frontend/dist"
+cp -a "$ROOT/scripts/." "$PREFIX/scripts/"
 install -m 755 "$ROOT/scripts/launcher.sh" "$PREFIX/scripts/launcher.sh"
 cat >"$BIN/devorchestrator-ai" <<EOF
 #!/usr/bin/env bash

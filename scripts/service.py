@@ -190,8 +190,8 @@ def start(open_browser: bool = False) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    if not (ROOT / "backend/.venv/bin/uvicorn").is_file() or not (ROOT / "frontend/node_modules/vite/bin/vite.js").is_file():
-        print("Dependencies missing. Run scripts/setup.sh first.", file=sys.stderr)
+    if not (ROOT / "backend/.venv/bin/uvicorn").is_file() or not (ROOT / "frontend/dist/index.html").is_file():
+        print("Production application missing. Run scripts/install.sh first.", file=sys.stderr)
         return 2
     DATA.mkdir(parents=True, exist_ok=True)
     os.chmod(DATA, 0o700)
@@ -200,7 +200,7 @@ def start(open_browser: bool = False) -> int:
     if active:
         print(f"Already running: {', '.join(active)}. Use scripts/status.sh or scripts/stop.sh.", file=sys.stderr)
         return 1
-    occupied = [p for p in (ui_port, api_port) if not port_free(p)]
+    occupied = [p for p in (ui_port,) if not port_free(p)]
     if occupied:
         for p in occupied:
             print(f"Port {p} is occupied: {conflict_detail(p)}", file=sys.stderr)
@@ -210,6 +210,7 @@ def start(open_browser: bool = False) -> int:
         return 1
     env = os.environ.copy()
     env["DEVORCH_DATA_DIR"] = str(DATA)
+    env["DEVORCH_FRONTEND_DIST"] = str(ROOT / "frontend/dist")
     children: dict[str, subprocess.Popen[str]] = {}
     shutting_down = False
 
@@ -222,18 +223,13 @@ def start(open_browser: bool = False) -> int:
     try:
         children["backend"] = subprocess.Popen(
             [str(ROOT / "backend/.venv/bin/uvicorn"), "app.main:app", "--app-dir", str(ROOT / "backend"),
-             "--host", "127.0.0.1", "--port", str(api_port)], cwd=ROOT, env=env, start_new_session=True)
+             "--host", "127.0.0.1", "--port", str(ui_port)], cwd=ROOT, env=env, start_new_session=True)
         write_record("backend", children["backend"])
-        if not ready(api_port, "/api/health/public") or children["backend"].poll() is not None:
+        write_record("frontend", children["backend"])
+        if not ready(ui_port, "/") or children["backend"].poll() is not None:
             raise RuntimeError("Backend failed to become ready")
-        children["frontend"] = subprocess.Popen(
-            ["node", str(ROOT / "frontend/node_modules/vite/bin/vite.js"), "--host", "127.0.0.1",
-             "--port", str(ui_port), "--strictPort"], cwd=ROOT / "frontend", env=env, start_new_session=True)
-        write_record("frontend", children["frontend"])
-        if not ready(ui_port, "/") or children["frontend"].poll() is not None:
-            raise RuntimeError("Frontend failed to become ready")
         print(f"Dashboard: http://127.0.0.1:{ui_port}")
-        print(f"Backend API: http://127.0.0.1:{api_port}/api (the API root is not a dashboard)")
+        print(f"Backend API: http://127.0.0.1:{ui_port}/api")
         print(f"API token file: {DATA / 'api-token'} (contents hidden)")
         print("Press Ctrl+C to stop. If suspended with Ctrl+Z, resume using `fg` and Ctrl+C, or use scripts/stop.sh.")
         if open_browser:

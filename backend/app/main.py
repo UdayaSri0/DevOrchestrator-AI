@@ -21,6 +21,8 @@ from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -36,8 +38,9 @@ TOKEN = os.environ.get("DEVORCH_TOKEN") or TOKEN_FILE.read_text().strip()
 DB_LOCK = threading.RLock()
 RUN_CANCEL: dict[str, threading.Event] = {}
 MAX_ACTIVE = 2
-app = FastAPI(title="DevOrchestrator AI", version="0.1.0")
+app = FastAPI(title="DevOrchestrator AI", version="0.1.0-preview")
 app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:7860", "http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+FRONTEND_DIST = Path(os.environ.get("DEVORCH_FRONTEND_DIST", str(Path(__file__).resolve().parents[2] / "frontend/dist"))).resolve() if os.environ.get("DEVORCH_FRONTEND_DIST") else None
 
 
 def now() -> str:
@@ -187,6 +190,9 @@ def provider_capabilities(_: None = Depends(auth)):
 
 @app.get("/")
 def api_root():
+    index = FRONTEND_DIST / "index.html" if FRONTEND_DIST else None
+    if index and index.is_file():
+        return FileResponse(index)
     return {"service": "DevOrchestrator AI API", "dashboard": f"http://127.0.0.1:{os.environ.get('DEVORCH_PORT', '7860')}", "health": "/api/health/public"}
 
 
@@ -199,13 +205,35 @@ def public_health():
 def codex_status(_: None = Depends(auth)):
     binary = shutil.which("codex")
     if not binary:
-        return {"available": False, "authenticated": False, "version": None}
-    version = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10)
-    status = subprocess.run([binary, "login", "status"], capture_output=True, text=True, timeout=10)
+        return {"available": False, "authenticated": False, "version": None, "status": "unavailable", "provider": "codex_cli", "authentication_method": "ChatGPT subscription login", "api_key_required": False, "paid_api_enabled": False}
+    try:
+        version = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10)
+        status = subprocess.run([binary, "login", "status"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"available": True, "authenticated": False, "version": None, "status": "status_check_failed", "provider": "codex_cli", "api_key_required": False, "paid_api_enabled": False}
     limit = query("SELECT * FROM provider_limits WHERE provider='codex'", one=True)
-    return {"available": True, "authenticated": status.returncode == 0, "version": version.stdout.strip(),
+    authenticated = status.returncode == 0
+    return {"available": True, "authenticated": authenticated, "version": version.stdout.strip() if version.returncode == 0 else None,
             "status": "rate_limited" if limit else "authenticated" if status.returncode == 0 else "authentication_required",
+            "authentication_method": "ChatGPT subscription login", "api_key_required": False,
+            "paid_api_enabled": False, "execution_enabled": False,
+            "execution_restrictions": "Real agent execution is blocked by the security policy.",
             "reset_hint": limit["reset_hint"] if limit else None}
+
+
+@app.post("/api/codex/login")
+def codex_login(_: None = Depends(auth)):
+    binary = shutil.which("codex")
+    if not binary:
+        raise HTTPException(503, "Codex CLI is unavailable")
+    try:
+        process = subprocess.Popen([binary, "login"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(Path.home())})
+    except OSError as exc:
+        raise HTTPException(503, "Could not start the official Codex login flow") from exc
+    return {"started": True, "pid": process.pid, "method": "official_codex_login",
+            "message": "Complete sign-in in the Codex browser flow, then refresh authentication status."}
 
 
 @app.get("/api/projects")
@@ -925,3 +953,7 @@ def diff(wid: str, _: None = Depends(auth)):
     if not path.is_dir() or not path.is_relative_to((DATA / "worktrees").resolve()):
         raise HTTPException(409, "Worktree unavailable")
     return {"diff": git(path, "diff", "--no-ext-diff", "--").stdout}
+
+
+if FRONTEND_DIST and FRONTEND_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="dashboard")
