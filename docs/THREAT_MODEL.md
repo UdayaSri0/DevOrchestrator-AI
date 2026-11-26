@@ -1,0 +1,3 @@
+# Threat model
+
+Assets: registered repositories, local credentials, task history, process permissions, GitHub account access. Trust boundaries: browser to API, MCP client to bridge, repository text to agent prompt, agent output to orchestration decisions, and application to subprocess. Repository content and model output are untrusted. Controls required: localhost binding, bearer authentication, canonical repository allowlists, argument-array subprocesses, output redaction, execution timeouts, worktree isolation, explicit approvals, and no automatic GitHub writes. Hardware control and privileged operations are outside the automatic execution boundary.

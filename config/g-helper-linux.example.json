@@ -1,0 +1,10 @@
+{
+  "name": "G-Helper Linux",
+  "repository_url": "https://github.com/UdayaSri0/g-helper-linux",
+  "local_path_candidate": "~/Documents/GitHub/g-helper-linux",
+  "development_branch": "Dev",
+  "production_branch": "main",
+  "context": ["Rust workspace", "GTK4/libadwaita", "D-Bus contracts", "hardware-provider safety", "documentation consistency"],
+  "forbidden_automatic_operations": ["firmware modification", "BIOS change", "raw hardware write", "embedded-controller write", "destructive storage operation", "PolicyKit weakening", "unrestricted D-Bus", "live hardware-control test"],
+  "candidate_validation": ["cargo fmt --all -- --check", "cargo build --workspace --locked", "cargo test --workspace --locked", "cargo clippy --workspace --all-targets --locked -- -D warnings", "cargo audit", "git diff --check"]
+}
